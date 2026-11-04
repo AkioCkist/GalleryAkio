@@ -76,12 +76,30 @@ import com.example.galleryakio.ui.components.SelectionState
 import com.example.galleryakio.ui.components.rememberCellSizePx
 import com.example.galleryakio.ui.theme.CqMono
 import com.example.galleryakio.ui.theme.LocalCustomColors
+import com.example.galleryakio.data.search.normalizeForSearch
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.Stable
 
 @Composable
-fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController) {
+fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController, search: AlbumSearchState) {
     val library by viewModel.library.collectAsStateWithLifecycle()
 
     val headerPad = LocalHeaderPadding.current
+    val query = search.query
+    val albums = remember(library.albums, query) { search.filter(library.albums) }
+
     when {
         library.isLoading -> CenteredMessage(loading = true, title = "Loading albums...", modifier = Modifier.padding(top = headerPad))
         library.albums.isEmpty() -> CenteredMessage(
@@ -93,12 +111,26 @@ fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController) {
         else -> LazyColumn(
             modifier = Modifier.fillMaxSize().padding(horizontal = 21.dp),
             contentPadding = PaddingValues(
-                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + headerPad,
+                // Room for the floating glass search bar while it is open.
+                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + headerPad +
+                    if (search.active) GLASS_HEADER_SIZE + 12.dp else 0.dp,
                 bottom = 100.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(library.albums.chunked(2), key = { row -> row.first().relativePath }) { row ->
+            if (albums.isEmpty()) {
+                item(key = "albums_empty") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 80.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text("No albums match \"${query.trim()}\"", fontFamily = CqMono, fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Try another part of the name", fontSize = 13.sp, color = LocalCustomColors.current.unselectedItem)
+                    }
+                }
+            }
+            items(albums.chunked(2), key = { row -> row.first().relativePath }) { row ->
                 Row(Modifier.fillMaxWidth().animateItem(), horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                     row.forEach { album ->
                         AlbumCard(
@@ -112,6 +144,21 @@ fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 }
             }
         }
+    }
+}
+
+/** Albums-tab search, kept by [MainTabsScreen] so its glass bar floats outside the recorded layer. */
+@Stable
+class AlbumSearchState {
+    var active by mutableStateOf(false)
+    var query by mutableStateOf("")
+
+    fun close() { active = false; query = "" }
+
+    /** Albums whose name contains the query, ignoring case and Vietnamese accents. */
+    fun filter(albums: List<Album>): List<Album> {
+        val q = normalizeForSearch(query.trim())
+        return if (q.isEmpty()) albums else albums.filter { normalizeForSearch(it.name).contains(q) }
     }
 }
 

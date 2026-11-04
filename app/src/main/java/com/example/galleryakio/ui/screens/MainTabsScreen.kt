@@ -82,6 +82,15 @@ import androidx.compose.ui.graphics.Brush
 import com.example.galleryakio.ui.theme.CqMono
 import com.example.galleryakio.ui.theme.LocalCustomColors
 import kotlinx.coroutines.launch
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.rounded.Search
+import com.example.galleryakio.ui.components.GlassSearchBar
 
 private val Tabs = listOf(
     NavTab("PHOTOS", Icons.Outlined.Photo),
@@ -122,7 +131,13 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
             }
         }
     }
-    LaunchedEffect(pager.currentPage) { navVisible = true }
+    // Album search lives here, not in the tab, so its glass bar floats outside the recorded layer.
+    val albumSearch = remember { AlbumSearchState() }
+    LaunchedEffect(pager.currentPage) {
+        navVisible = true
+        if (pager.currentPage != TAB_ALBUMS) albumSearch.close()
+    }
+    BackHandler(enabled = albumSearch.active) { albumSearch.close() }
     val hidden by animateFloatAsState(
         if (navVisible) 0f else 1f,
         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -150,7 +165,7 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
         ) {
             // Only recorded while the bar is (partly) on screen: scrolling down slides it away,
             // and the grid then draws once per frame instead of also into the backdrop layer.
-            BackdropSource(backdrop, enabled = { hidden < 1f }, modifier = Modifier.fillMaxSize()) {
+            BackdropSource(backdrop, enabled = { hidden < 1f || albumSearch.active }, modifier = Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize().nestedScroll(hideOnScroll),
@@ -161,7 +176,7 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 when (page) {
                     TAB_PHOTOS -> PhotosScreen(viewModel, navController)
                     TAB_VIDEOS -> VideosScreen(viewModel, navController)
-                    TAB_ALBUMS -> AlbumsScreen(viewModel, navController)
+                    TAB_ALBUMS -> AlbumsScreen(viewModel, navController, albumSearch)
                     else -> SearchScreen(viewModel, navController)
                 }
             }
@@ -174,6 +189,22 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 .windowInsetsTopHeight(WindowInsets.statusBars)
                 .background(Brush.verticalGradient(listOf(background, background.copy(alpha = 0.7f)))),
         )
+        if (albumSearch.active) {
+            val library by viewModel.library.collectAsStateWithLifecycle()
+            val matches = remember(library.albums, albumSearch.query) { albumSearch.filter(library.albums).size }
+            GlassSearchBar(
+                backdrop = backdrop,
+                query = albumSearch.query,
+                onQuery = { albumSearch.query = it },
+                onClose = albumSearch::close,
+                placeholder = "Search albums",
+                trailing = if (albumSearch.query.isBlank()) null else "$matches/${library.albums.size}",
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -194,6 +225,17 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 onSelect = { scope.launch { pager.animateScrollToPage(it) } },
                 darkMode = settings.darkMode,
             )
+            // Beside the bar on the Albums tab, like the search button next to iOS's tab bar.
+            AnimatedVisibility(
+                visible = pager.currentPage == TAB_ALBUMS && !albumSearch.active,
+                enter = fadeIn() + expandHorizontally(),
+                exit = fadeOut() + shrinkHorizontally(),
+            ) {
+                GlassNavButton(backdrop, settings.darkMode, Icons.Rounded.Search, "Search albums", onClick = {
+                    albumSearch.active = true
+                    navVisible = true
+                })
+            }
             ThreeDotMenu(viewModel, navController, pager.currentPage, backdrop, settings.darkMode)
         }
     }

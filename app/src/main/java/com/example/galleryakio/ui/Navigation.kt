@@ -31,6 +31,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.galleryakio.ui.screens.AlbumDetailScreen
+import com.example.galleryakio.ui.screens.DateSearchScreen
 import com.example.galleryakio.ui.screens.FavoritesScreen
 import com.example.galleryakio.ui.screens.MainTabsScreen
 import com.example.galleryakio.ui.screens.PhotoDetailScreen
@@ -77,6 +78,7 @@ object Routes {
     const val ALBUM = "album/{path}"
     const val PHOTO = "photoDetail/{id}?source={source}"
     const val EDITOR = "editor/{id}"
+    const val DATE_SEARCH = "date_search"
 
     fun album(relativePath: String) = "album/${Uri.encode(relativePath)}"
     fun photo(id: Long, source: MediaSource) = "photoDetail/$id?source=${Uri.encode(source.encode())}"
@@ -113,6 +115,9 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
         }
         composable(Routes.FAVORITES) {
             FavoritesScreen(viewModel, navController)
+        }
+        composable(Routes.DATE_SEARCH) {
+            DateSearchScreen(viewModel, navController)
         }
         composable(Routes.ALBUM, arguments = listOf(navArgument("path") { type = NavType.StringType })) { entry ->
             val path = entry.arguments?.getString("path").orEmpty()

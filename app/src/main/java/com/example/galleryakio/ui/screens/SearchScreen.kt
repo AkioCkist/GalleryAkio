@@ -53,6 +53,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +128,7 @@ fun SearchScreen(galleryViewModel: GalleryViewModel, navController: NavControlle
                             when (action) {
                                 "trash" -> navController.navigate(Routes.TRASH)
                                 "favorite" -> navController.navigate(Routes.FAVORITES)
+                                "date" -> navController.navigate(Routes.DATE_SEARCH)
                                 PEOPLE -> if (ai.enabled && ai.faces) view = PEOPLE else navController.navigate(Routes.SETTINGS)
                                 // The AI button opens its settings, like the original AI screen entry.
                                 "ai" -> navController.navigate(Routes.SETTINGS)
@@ -145,19 +149,39 @@ fun SearchScreen(galleryViewModel: GalleryViewModel, navController: NavControlle
 /** Port of the original SearchBar: 28 dp pill, dot-matrix "Search here" hint, clear button. */
 @Composable
 private fun SearchBar(query: String, onChange: (String) -> Unit, onClear: () -> Unit) {
+    SearchField(
+        query, onChange, onClear,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+    )
+}
+
+/**
+ * The search pill shared by the Search tab and the Albums tab. [onClear] runs on the
+ * clear button, which also shows on an empty field when [alwaysShowClear] (to close it).
+ */
+@Composable
+fun SearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Search here",
+    focusRequester: FocusRequester? = null,
+    alwaysShowClear: Boolean = false,
+) {
     val focus = LocalFocusManager.current
     val colors = LocalCustomColors.current
     Surface(
         color = colors.cardBackground,
         shape = RoundedCornerShape(28.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).height(56.dp),
+        modifier = modifier.height(56.dp),
     ) {
         Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Search, "Search", tint = colors.unselectedItem, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(12.dp))
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) {
-                    Text("Search here", fontFamily = CqMono, fontSize = 16.sp, color = colors.unselectedItem)
+                    Text(placeholder, fontFamily = CqMono, fontSize = 16.sp, color = colors.unselectedItem, maxLines = 1)
                 }
                 BasicTextField(
                     value = query,
@@ -167,10 +191,10 @@ private fun SearchBar(query: String, onChange: (String) -> Unit, onClear: () -> 
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().let { if (focusRequester != null) it.focusRequester(focusRequester) else it },
                 )
             }
-            if (query.isNotEmpty()) {
+            if (query.isNotEmpty() || alwaysShowClear) {
                 IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Filled.Close, "Clear search", tint = colors.unselectedItem, modifier = Modifier.size(16.dp))
                 }
@@ -213,6 +237,7 @@ private fun SearchHome(
                 }
             }
         }
+        item { DateSearchCard(onClick = { onAction("date") }) }
         if (!aiEnabled) {
             item {
                 InfoCard(
@@ -261,6 +286,29 @@ private fun ActionButtonItem(action: ActionButton, label: String, onClick: () ->
             }
             Spacer(Modifier.height(6.dp))
             Text(label, fontFamily = CqMono, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+        }
+    }
+}
+
+/** Entry to the date search screen: a wide card with a calendar circle. */
+@Composable
+private fun DateSearchCard(onClick: () -> Unit) {
+    val colors = LocalCustomColors.current
+    Surface(
+        color = colors.cardBackground,
+        shape = RoundedCornerShape(22.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick),
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).background(Color(0xFFFF8A00), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.date), "Search by date", tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("SEARCH BY DATE", fontFamily = CqMono, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text("Day, month, year or a whole date", fontSize = 12.sp, color = colors.unselectedItem)
+            }
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = colors.unselectedItem, modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = 180f })
         }
     }
 }
