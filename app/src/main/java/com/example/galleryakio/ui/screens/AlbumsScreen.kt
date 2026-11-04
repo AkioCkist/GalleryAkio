@@ -162,12 +162,19 @@ class AlbumSearchState {
     }
 }
 
+/**
+ * Covers decode at the 512 thumbnail size, not the card's ~540 px. That size goes through
+ * ThumbnailFetcher and its disk cache (1 MB bitmaps); the 1024 size decoded the original
+ * file every time with no disk cache (4 MB bitmaps), so covers pushed out of memory by the
+ * Photos grid came back blank and re-decoded, and their texture uploads made scrolling jerky.
+ */
+private const val ALBUM_COVER_PX = 512
+
 /** Port of AnimatedAlbumCard: 24 dp rounded square, name and count over a bottom gradient. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AlbumCard(album: Album, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier) {
     val haptics = LocalHapticFeedback.current
-    val cellPx = rememberCellSizePx(2, LocalConfiguration.current.screenWidthDp)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, spring(dampingRatio = 0.5f, stiffness = 10000f), label = "album_scale")
@@ -185,7 +192,7 @@ private fun AlbumCard(album: Album, onClick: () -> Unit, onLongClick: () -> Unit
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             if (album.cover != null) {
-                MediaThumbnail(album.cover, cellPx, Modifier.fillMaxSize())
+                MediaThumbnail(album.cover, ALBUM_COVER_PX, Modifier.fillMaxSize())
             } else {
                 Text(
                     "No thumbnail", color = Color.White.copy(alpha = 0.6f), fontFamily = CqMono,

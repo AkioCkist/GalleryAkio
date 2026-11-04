@@ -13,6 +13,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import com.example.galleryakio.ui.components.glassContent
 import com.example.galleryakio.ui.components.glassIsDark
@@ -169,6 +178,26 @@ fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) 
     // The grid scrolls under the floating panel; it pads its end by the panel's height.
     var panelHeight by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
+    // Like the tab bar: the panel slides away while scrolling down through results and comes
+    // back on scroll up or a filter change. Once fully away it leaves composition, so the
+    // grid no longer pays for its blur on every scroll frame.
+    var panelShown by remember { mutableStateOf(true) }
+    val hideOnScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -6f) panelShown = false else if (available.y > 6f) panelShown = true
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(filter) { panelShown = true }
+    val hidden = animateFloatAsState(
+        if (panelShown) 0f else 1f,
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "date_panel_hidden",
+    )
+    val panelGone by remember { derivedStateOf { hidden.value >= 1f } }
+    val navInset = WindowInsets.navigationBars.getBottom(density)
 
     fun set(f: DateFilter) { day = f.day; month = f.month; year = f.year }
 
@@ -183,7 +212,7 @@ fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) 
         overlay = { backdrop ->
             // One glass for the whole panel: each glass surface costs a blur pass per frame,
             // so the chips inside are plain drawing, not glass of their own.
-            if (!selection.active) {
+            if (!selection.active && !panelGone) {
                 DatePanel(
                     backdrop = backdrop,
                     filter = filter,
@@ -197,13 +226,15 @@ fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) 
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                        .onSizeChanged { panelHeight = it.height },
+                        .onSizeChanged { panelHeight = it.height }
+                        // Slid on the GPU, read only while drawing.
+                        .graphicsLayer { translationY = hidden.value * (size.height + 12.dp.toPx() + navInset) },
                 )
             }
         },
     ) { padding ->
         val bottom = with(density) { panelHeight.toDp() } + 24.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().nestedScroll(hideOnScroll)) {
             when {
                 results == null -> CenteredMessage("Loading…", loading = true)
                 filter.isEmpty -> CenteredMessage(
