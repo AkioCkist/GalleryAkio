@@ -89,6 +89,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.scaleIn
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.ui.unit.IntSize
@@ -158,6 +159,12 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
         if (pager.currentPage != TAB_ALBUMS) albumSearch.close()
     }
     BackHandler(enabled = albumSearch.active) { albumSearch.close() }
+    // The Albums buttons follow where the pager is going, not the page it passes: jumping
+    // from Photos to Search scrolls through Albums, and keying on currentPage flashed them
+    // in and out mid-move, shifting the bar under its sliding indicator. targetPage is the
+    // destination from the first frame of a jump, so they also start showing at once when
+    // Albums is the destination (waiting for settledPage made them appear late).
+    val showAlbumButtons by remember { derivedStateOf { pager.targetPage == TAB_ALBUMS } }
     val hidden by animateFloatAsState(
         if (navVisible) 0f else 1f,
         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -249,7 +256,7 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
             // them: a Row spacing would stay until the last frame and then vanish in one jump.
             // No clip: clipping cut the glass shadows off until the end, where they popped in.
             AnimatedVisibility(
-                visible = pager.currentPage == TAB_ALBUMS && !albumSearch.active,
+                visible = showAlbumButtons && !albumSearch.active,
                 enter = fadeIn(ButtonFade) + scaleIn(ButtonScale, initialScale = 0.8f) +
                     expandHorizontally(ButtonSize, expandFrom = Alignment.Start, clip = false),
                 exit = fadeOut(ButtonFade) + scaleOut(ButtonScale, targetScale = 0.8f) +
