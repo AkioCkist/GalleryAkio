@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.Collator
 
 /** Reads photos and videos from MediaStore. All functions are main-safe. */
 class MediaRepository(context: Context) {
@@ -135,8 +136,13 @@ class MediaRepository(context: Context) {
         return result
     }
 
-    /** Groups items by folder. Pinned albums come first, in pin order. */
-    fun buildAlbums(items: List<MediaItem>, pinned: List<String>): List<Album> {
+    /** Groups items by folder. Pinned albums come first, in pin order, then [sortBy]. */
+    fun buildAlbums(
+        items: List<MediaItem>,
+        pinned: List<String>,
+        sortBy: AlbumSortBy = AlbumSortBy.DEFAULT,
+        reversed: Boolean = false,
+    ): List<Album> {
         val byFolder = items.groupBy { it.relativePath }
         val albums = byFolder.map { (path, list) ->
             Album(
@@ -145,13 +151,25 @@ class MediaRepository(context: Context) {
                 itemCount = list.size,
                 cover = list.maxByOrNull { it.dateTaken },
                 isPinned = path in pinned,
+                totalSize = list.sumOf { it.size },
             )
         }
         val pinIndex = pinned.withIndex().associate { it.value to it.index }
+        // Each option's natural direction; reversing flips only this part, never the pins.
+        val order: Comparator<Album> = when (sortBy) {
+            AlbumSortBy.DEFAULT -> compareBy<Album> { !it.name.equals("Camera", ignoreCase = true) }
+                .then(if (reversed) compareBy { it.itemCount } else compareByDescending { it.itemCount })
+            // Collator orders accented Vietnamese names the way people read them (Ảnh after Anh).
+            AlbumSortBy.NAME -> Collator.getInstance().let { c -> Comparator<Album> { a, b -> c.compare(a.name, b.name) } }
+                .let { if (reversed) it.reversed() else it }
+            AlbumSortBy.RECENT -> compareByDescending<Album> { it.cover?.dateTaken ?: 0L }.let { if (reversed) it.reversed() else it }
+            AlbumSortBy.ITEMS -> compareByDescending<Album> { it.itemCount }.let { if (reversed) it.reversed() else it }
+            AlbumSortBy.SIZE -> compareByDescending<Album> { it.totalSize }.let { if (reversed) it.reversed() else it }
+        }
         return albums.sortedWith(
             compareBy<Album> { pinIndex[it.relativePath] ?: Int.MAX_VALUE }
-                .thenBy { !it.name.equals("Camera", ignoreCase = true) }
-                .thenByDescending { it.itemCount },
+                .then(order)
+                .thenBy { it.relativePath },
         )
     }
 

@@ -142,7 +142,13 @@ class SelectionState {
 
 private class DayGroup(val key: String, val label: String, val items: List<MediaItem>)
 
-/** One group per day (by DATE_ADDED, like the original), keeping the incoming order. */
+/**
+ * One group per run of items taken on the same day (by [MediaItem.dateTaken], the date the
+ * lists are sorted by and the date search filters on). Only consecutive items are grouped,
+ * never moved: the grid must show exactly the incoming order, which is the order the viewer
+ * swipes through. Gathering a day from all over the list made the next photo in the viewer
+ * a different one from the next tile.
+ */
 private fun groupByDay(items: List<MediaItem>, showDates: Boolean, format: DateFormatOption): List<DayGroup> {
     if (!showDates) return listOf(DayGroup("all", "", items))
     val formatter = SimpleDateFormat(format.pattern.replace(" HH:mm", ""), Locale.getDefault())
@@ -150,14 +156,24 @@ private fun groupByDay(items: List<MediaItem>, showDates: Boolean, format: DateF
     val tz = java.util.TimeZone.getDefault()
     val dayOf = { millis: Long -> Math.floorDiv(millis + tz.getOffset(millis), DAY_MS) }
     val today = dayOf(System.currentTimeMillis())
-    return items.groupByTo(LinkedHashMap()) { dayOf(it.dateAdded) }.map { (day, group) ->
+    val groups = ArrayList<DayGroup>()
+    val seen = HashMap<Long, Int>()
+    var start = 0
+    while (start < items.size) {
+        val day = dayOf(items[start].dateTaken)
+        var end = start + 1
+        while (end < items.size && dayOf(items[end].dateTaken) == day) end++
         val label = when (day) {
             today -> "TODAY"
             today - 1 -> "YESTERDAY"
-            else -> formatter.format(Date(group.first().dateAdded))
+            else -> formatter.format(Date(items[start].dateTaken))
         }
-        DayGroup(day.toString(), label.uppercase(Locale.ROOT), group)
+        // A day can come back later in an unsorted list; its key must stay unique.
+        val n = seen.merge(day, 1, Int::plus)!!
+        groups += DayGroup(if (n == 1) "$day" else "$day#$n", label.uppercase(Locale.ROOT), items.subList(start, end))
+        start = end
     }
+    return groups
 }
 
 private sealed interface Entry {

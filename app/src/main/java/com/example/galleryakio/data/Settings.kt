@@ -22,6 +22,9 @@ data class GallerySettings(
     val favoriteIds: Set<Long> = emptySet(),
     val albumShowDates: Boolean = true,
     val albumSortOrder: SortOrder = SortOrder.DESCENDING,
+    /** Order of the album list on the Albums tab ([albumSortOrder] orders items inside an album). */
+    val albumsSortBy: AlbumSortBy = AlbumSortBy.DEFAULT,
+    val albumsSortReversed: Boolean = false,
     val exitPrivacy: Boolean = false,
     val appProtection: Boolean = false,
     val maxBrightnessViewing: Boolean = false,
@@ -80,6 +83,8 @@ class SettingsRepository(context: Context) {
             .mapNotNull { it.toLongOrNull() }.toSet(),
         albumShowDates = prefs.getBoolean(KEY_ALBUM_SHOW_DATES, true),
         albumSortOrder = prefs.getString(KEY_ALBUM_SORT_ORDER, "descending").toSortOrder(),
+        albumsSortBy = runCatching { AlbumSortBy.valueOf(prefs.getString(KEY_ALBUMS_SORT_BY, null)!!) }.getOrDefault(AlbumSortBy.DEFAULT),
+        albumsSortReversed = prefs.getBoolean(KEY_ALBUMS_SORT_REVERSED, false),
         exitPrivacy = prefs.getBoolean(KEY_EXIT_PRIVACY, false),
         appProtection = prefs.getBoolean(KEY_APP_PROTECTION, false),
         maxBrightnessViewing = prefs.getBoolean(KEY_MAX_BRIGHTNESS, false),
@@ -132,6 +137,11 @@ class SettingsRepository(context: Context) {
         change({ it.copy(albumShowDates = show) }) { putBoolean(KEY_ALBUM_SHOW_DATES, show) }
     fun setAlbumSortOrder(order: SortOrder) =
         change({ it.copy(albumSortOrder = order) }) { putString(KEY_ALBUM_SORT_ORDER, order.toPref()) }
+    fun setAlbumsSort(sortBy: AlbumSortBy, reversed: Boolean) =
+        change({ it.copy(albumsSortBy = sortBy, albumsSortReversed = reversed) }) {
+            putString(KEY_ALBUMS_SORT_BY, sortBy.name)
+            putBoolean(KEY_ALBUMS_SORT_REVERSED, reversed)
+        }
     fun setExitPrivacy(on: Boolean) = change({ it.copy(exitPrivacy = on) }) { putBoolean(KEY_EXIT_PRIVACY, on) }
     fun setAppProtection(on: Boolean) = change({ it.copy(appProtection = on) }) { putBoolean(KEY_APP_PROTECTION, on) }
     fun setMaxBrightnessViewing(on: Boolean) =
@@ -183,6 +193,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_FAVORITE_IDS = "favorite_ids"
         private const val KEY_ALBUM_SHOW_DATES = "album_show_dates"
         private const val KEY_ALBUM_SORT_ORDER = "album_sort_order"
+        private const val KEY_ALBUMS_SORT_BY = "albums_sort_by"
+        private const val KEY_ALBUMS_SORT_REVERSED = "albums_sort_reversed"
         private const val KEY_EXIT_PRIVACY = "exit_privacy"
         private const val KEY_APP_PROTECTION = "app_protection"
         private const val KEY_MAX_BRIGHTNESS = "max_brightness_viewing"

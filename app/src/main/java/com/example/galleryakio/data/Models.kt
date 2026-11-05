@@ -39,7 +39,23 @@ data class Album(
     val itemCount: Int,
     val cover: MediaItem?,
     val isPinned: Boolean = false,
+    /** Bytes of every item in the album. */
+    val totalSize: Long = 0,
 )
+
+/**
+ * How the Albums tab orders albums (pinned ones always come first). [reversed] in
+ * settings flips each option's natural direction, labelled by [forward] / [backward].
+ */
+enum class AlbumSortBy(val label: String, val forward: String, val backward: String) {
+    DEFAULT("DEFAULT", "CAMERA, THEN MOST ITEMS", "CAMERA, THEN FEWEST ITEMS"),
+    NAME("NAME", "A → Z", "Z → A"),
+    RECENT("RECENT", "NEWEST PHOTO FIRST", "OLDEST PHOTO FIRST"),
+    ITEMS("ITEM COUNT", "MOST FIRST", "FEWEST FIRST"),
+    SIZE("SIZE", "LARGEST FIRST", "SMALLEST FIRST");
+
+    fun direction(reversed: Boolean) = if (reversed) backward else forward
+}
 
 /** [value] is what the original app stored under the "sort_option" preference. */
 enum class SortOption(val label: String, val description: String, val value: String) {

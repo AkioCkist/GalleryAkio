@@ -56,11 +56,15 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val sortOption: SortOption,
         val sortOrder: SortOrder,
         val pinned: List<String>,
+        val albumsSortBy: com.example.galleryakio.data.AlbumSortBy,
+        val albumsSortReversed: Boolean,
     )
 
     val library: StateFlow<LibraryState> = combine(
         raw,
-        settings.map { LibraryOptions(it.mediaFilters, it.sortOption, it.sortOrder, it.pinnedAlbums) }.distinctUntilChanged(),
+        settings.map {
+            LibraryOptions(it.mediaFilters, it.sortOption, it.sortOrder, it.pinnedAlbums, it.albumsSortBy, it.albumsSortReversed)
+        }.distinctUntilChanged(),
         randomSeed,
     ) { items, o, seed ->
         if (items == null) return@combine LibraryState(isLoading = true)
@@ -70,7 +74,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             isLoading = false,
             all = items,
             visible = sort(filtered, o.sortOption, o.sortOrder, seed),
-            albums = media.buildAlbums(items, o.pinned),
+            albums = media.buildAlbums(items, o.pinned, o.albumsSortBy, o.albumsSortReversed),
         )
     }
         // Sorting ~10k items must never run on the main thread.
@@ -125,15 +129,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun rename(item: MediaItem, newName: String) = media.rename(item, newName)
 
     /**
-     * Same as the original createPerfectGridListItemsWithSortOrder: days are ordered by
-     * DATE_ADDED (newest or oldest first), and [option] only reorders items inside each day.
+     * Like the original createPerfectGridListItemsWithSortOrder: days are ordered by date
+     * (newest or oldest first), and [option] only reorders items inside each day. The date is
+     * [MediaItem.dateTaken] everywhere (sorting, day headers, date search), not DATE_ADDED:
+     * a photo copied to the phone in 2023 but taken in 2021 belongs to 2021.
      */
     private fun sort(items: List<MediaItem>, option: SortOption, order: SortOrder, seed: Long): List<MediaItem> {
-        val byDate = if (order == SortOrder.ASCENDING) items.sortedBy { it.dateAdded } else items.sortedByDescending { it.dateAdded }
+        val byDate = if (order == SortOrder.ASCENDING) items.sortedBy { it.dateTaken } else items.sortedByDescending { it.dateTaken }
         if (option == SortOption.DEFAULT) return byDate
         val random = Random(seed)
         val tz = java.util.TimeZone.getDefault()
-        val dayKey = { item: MediaItem -> (item.dateAdded + tz.getOffset(item.dateAdded)) / DAY_MS }
+        val dayKey = { item: MediaItem -> Math.floorDiv(item.dateTaken + tz.getOffset(item.dateTaken), DAY_MS) }
         return byDate.groupBy(dayKey).values.flatMap { day ->
             when (option) {
                 SortOption.NAME -> day.sortedBy { it.displayName.lowercase() }

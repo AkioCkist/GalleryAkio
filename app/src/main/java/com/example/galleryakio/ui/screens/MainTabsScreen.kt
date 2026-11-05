@@ -91,6 +91,12 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.rounded.Search
 import com.example.galleryakio.ui.components.GlassSearchBar
+import com.example.galleryakio.ui.components.LocalGlassContent
+import com.example.galleryakio.data.AlbumSortBy
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 
 private val Tabs = listOf(
     NavTab("PHOTOS", Icons.Outlined.Photo),
@@ -231,12 +237,57 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 enter = fadeIn() + expandHorizontally(),
                 exit = fadeOut() + shrinkHorizontally(),
             ) {
-                GlassNavButton(backdrop, settings.darkMode, Icons.Rounded.Search, "Search albums", onClick = {
-                    albumSearch.active = true
-                    navVisible = true
-                })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassNavButton(backdrop, settings.darkMode, Icons.Rounded.Search, "Search albums", onClick = {
+                        albumSearch.active = true
+                        navVisible = true
+                    })
+                    AlbumSortButton(viewModel, backdrop, settings.darkMode)
+                }
             }
             ThreeDotMenu(viewModel, navController, pager.currentPage, backdrop, settings.darkMode)
+        }
+    }
+}
+
+/**
+ * "Sort by" for the album list: a glass button beside the tab bar opening a glass menu.
+ * Picking an option sorts by it; picking the current one again flips its direction.
+ */
+@Composable
+private fun AlbumSortButton(viewModel: GalleryViewModel, backdrop: Backdrop, darkMode: Boolean) {
+    var expanded by remember { mutableStateOf(false) }
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val current = settings.albumsSortBy
+    val reversed = settings.albumsSortReversed
+    val check = rememberVectorPainter(Icons.Rounded.Check)
+    val blank = remember { ColorPainter(Color.Transparent) }
+    Box {
+        GlassNavButton(backdrop, darkMode, Icons.AutoMirrored.Rounded.Sort, "Sort albums", onClick = { expanded = true })
+        GlassMenu(expanded = expanded, onDismiss = { expanded = false }, width = 260.dp) {
+            Text(
+                "SORT ALBUMS BY", fontFamily = CqMono, fontSize = 11.sp,
+                color = LocalGlassContent.current.copy(alpha = 0.55f),
+                modifier = Modifier.padding(start = 20.dp, top = 6.dp, bottom = 2.dp),
+            )
+            AlbumSortBy.entries.forEach { option ->
+                val selected = option == current
+                GlassMenuItem(
+                    icon = if (selected) check else blank,
+                    title = option.label,
+                    subtitle = if (selected) option.direction(reversed) else null,
+                ) {
+                    viewModel.settingsRepo.setAlbumsSort(option, if (selected) !reversed else false)
+                }
+            }
+            GlassMenuItem(
+                icon = painterResource(if (reversed) R.drawable.order2 else R.drawable.order1),
+                title = "REVERSE ORDER",
+                subtitle = current.direction(!reversed),
+            ) {
+                viewModel.settingsRepo.setAlbumsSort(current, !reversed)
+                expanded = false
+            }
         }
     }
 }
