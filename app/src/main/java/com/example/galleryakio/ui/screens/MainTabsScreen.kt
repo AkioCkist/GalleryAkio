@@ -88,6 +88,10 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.rounded.Search
 import com.example.galleryakio.ui.components.GlassSearchBar
@@ -97,6 +101,16 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+
+// One smooth, bounce-free motion for the Albums-tab buttons; the size spring settles on the
+// same curve as the fade so nothing finishes early and snaps.
+private val ButtonFade = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+private val ButtonScale = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+private val ButtonSize = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntSize.VisibilityThreshold,
+)
 
 private val Tabs = listOf(
     NavTab("PHOTOS", Icons.Outlined.Photo),
@@ -221,7 +235,6 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                     translationY = hidden * (size.height + NAV_BAR_MARGIN.toPx() + navInset)
                     alpha = 1f - hidden * 0.5f
                 },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassNavBar(
@@ -232,12 +245,17 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                 darkMode = settings.darkMode,
             )
             // Beside the bar on the Albums tab, like the search button next to iOS's tab bar.
+            // The gap in front of the buttons is inside the animated part, so it shrinks with
+            // them: a Row spacing would stay until the last frame and then vanish in one jump.
+            // No clip: clipping cut the glass shadows off until the end, where they popped in.
             AnimatedVisibility(
                 visible = pager.currentPage == TAB_ALBUMS && !albumSearch.active,
-                enter = fadeIn() + expandHorizontally(),
-                exit = fadeOut() + shrinkHorizontally(),
+                enter = fadeIn(ButtonFade) + scaleIn(ButtonScale, initialScale = 0.8f) +
+                    expandHorizontally(ButtonSize, expandFrom = Alignment.Start, clip = false),
+                exit = fadeOut(ButtonFade) + scaleOut(ButtonScale, targetScale = 0.8f) +
+                    shrinkHorizontally(ButtonSize, shrinkTowards = Alignment.Start, clip = false),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassNavButton(backdrop, settings.darkMode, Icons.Rounded.Search, "Search albums", onClick = {
                         albumSearch.active = true
                         navVisible = true
@@ -245,6 +263,7 @@ fun MainTabsScreen(viewModel: GalleryViewModel, navController: NavController) {
                     AlbumSortButton(viewModel, backdrop, settings.darkMode)
                 }
             }
+            Spacer(Modifier.width(8.dp))
             ThreeDotMenu(viewModel, navController, pager.currentPage, backdrop, settings.darkMode)
         }
     }
