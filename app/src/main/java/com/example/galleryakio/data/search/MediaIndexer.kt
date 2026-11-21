@@ -21,6 +21,12 @@ import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.android.gms.common.api.OptionalModuleApi
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -46,9 +52,13 @@ data class IndexProgress(
     val running: Boolean = false,
     /** True while "only while charging" holds the work back. */
     val waitingForCharger: Boolean = false,
+    /** Getting the search models from Google Play services, which comes before the first pass. */
+    val models: ModelState = ModelState.READY,
 ) {
     val fraction get() = if (total == 0) 1f else done.toFloat() / total
 }
+
+enum class ModelState { READY, DOWNLOADING, UNAVAILABLE }
 
 /**
  * Runs ML Kit image labeling, face detection and Latin text recognition over the
@@ -77,6 +87,7 @@ class MediaIndexer(context: Context) {
         )
     }
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val moduleInstall = ModuleInstall.getClient(context.applicationContext)
 
     /** Background-priority pool: the indexer never competes with the UI thread for CPU. */
     private val dispatcher: CoroutineDispatcher = Executors.newFixedThreadPool(WORKERS) { r ->
@@ -116,6 +127,12 @@ class MediaIndexer(context: Context) {
             pending.sortedByDescending { it.dateAdded }
         }
         if (todo.isEmpty()) return@withLock
+        // Without its model a detector fails every photo, and each would be saved as having
+        // nothing in it: wait for the models first.
+        if (!ensureModels(wanted)) {
+            _progress.update { it.copy(running = false) }
+            return@withLock
+        }
 
         val queue = Channel<MediaItem>(Channel.UNLIMITED).apply { todo.forEach(::trySend); close() }
         val results = Channel<Analysis>(Channel.UNLIMITED)
@@ -144,6 +161,45 @@ class MediaIndexer(context: Context) {
         } finally {
             _progress.update { it.copy(running = false) }
         }
+    }
+
+    /**
+     * Makes sure Google Play services has the models for [flags], downloading them if needed.
+     * False when they can't be had now (no network, no Play services): the next library or
+     * settings change tries again.
+     */
+    private suspend fun ensureModels(flags: Int): Boolean {
+        val apis = buildList<OptionalModuleApi> {
+            add(labeler)
+            if (flags and FLAG_FACES != 0) add(faceDetector)
+            if (flags and FLAG_TEXT != 0) add(textRecognizer)
+        }
+        val ready = runCatching {
+            if (moduleInstall.areModulesAvailable(*apis.toTypedArray()).await().areModulesAvailable()) return true
+            _progress.update { it.copy(models = ModelState.DOWNLOADING) }
+            val finished = CompletableDeferred<Boolean>()
+            val listener = InstallStatusListener { update ->
+                when (update.installState) {
+                    ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED -> finished.complete(true)
+                    ModuleInstallStatusUpdate.InstallState.STATE_FAILED,
+                    ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> finished.complete(false)
+                }
+            }
+            val request = ModuleInstallRequest.newBuilder()
+                .apply { apis.forEach { addApi(it) } }
+                .setListener(listener)
+                .build()
+            try {
+                moduleInstall.installModules(request).await().areModulesAlreadyInstalled() || finished.await()
+            } finally {
+                moduleInstall.unregisterListener(listener)
+            }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            Log.w(TAG, "Search models unavailable", it)
+        }.getOrDefault(false)
+        _progress.update { it.copy(models = if (ready) ModelState.READY else ModelState.UNAVAILABLE) }
+        return ready
     }
 
     private val _generation = MutableStateFlow(0)

@@ -1,6 +1,7 @@
 package com.example.galleryakio.editor
 
 import android.text.Layout
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -301,6 +302,8 @@ internal fun newSticker(emoji: String) = TextMark(id = System.nanoTime(), text =
 internal fun TextEditor(mark: TextMark, onChange: (TextMark) -> Unit, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // Back finishes the text, as Done does, instead of leaving the editor.
+    BackHandler(onBack = onDone)
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)),
     ) {

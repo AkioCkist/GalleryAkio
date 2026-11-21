@@ -9,7 +9,13 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
+import android.graphics.SurfaceTexture
+import android.view.PixelCopy
+import android.view.Surface
+import androidx.core.os.HandlerCompat
 import android.util.LruCache
 import android.util.Rational
 import android.view.TextureView
@@ -175,6 +181,74 @@ private val CONTROL_SIZE = 36.dp
 
 /** The strip moves this much faster than the finger, so a short drag covers more of the video. */
 private const val SCRUB_SPEED = 1.34f
+
+/** A player that leaves is released this long after, past the swipe or close animation. */
+private const val PLAYER_RELEASE_DELAY_MS = 800L
+
+/**
+ * A Surface of our own on the TextureView's SurfaceTexture: PixelCopy reads the last picture
+ * queued to it, whoever queued it. Made again if the view gets a new texture. Main thread.
+ */
+private class PreviewCopySource {
+    private var texture: SurfaceTexture? = null
+    private var surface: Surface? = null
+
+    fun surfaceFor(st: SurfaceTexture): Surface? {
+        if (st !== texture) {
+            release()
+            surface = runCatching { Surface(st) }.getOrNull()
+            texture = st
+        }
+        return surface?.takeIf { it.isValid }
+    }
+
+    fun release() {
+        surface?.let(PreviewCopier::release)
+        surface = null
+        texture = null
+    }
+}
+
+/**
+ * Copies scrub previews out of the video's buffer queue on one background thread, so the
+ * GPU read-back never holds up the main thread. Results come back on the main thread.
+ */
+private object PreviewCopier {
+    private val handler by lazy {
+        val thread = HandlerThread("video-preview-copy", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        Handler(thread.looper)
+    }
+    private val main = Handler(Looper.getMainLooper())
+    /** The first success is logged once, to check on a phone that copies work at all. */
+    @Volatile private var reported = false
+
+    fun copy(source: Surface, width: Int, height: Int, token: Any, onDone: (Bitmap?) -> Unit) {
+        HandlerCompat.postDelayed(handler, {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val requested = runCatching {
+                // Before Android 14 the copy itself happens inside request(), on this thread.
+                PixelCopy.request(source, bitmap, { result ->
+                    val copied = bitmap.takeIf { result == PixelCopy.SUCCESS }
+                    if (copied == null) android.util.Log.w("VideoPreview", "PixelCopy failed: $result")
+                    else if (!reported) { reported = true; android.util.Log.i("VideoPreview", "PixelCopy ok ${width}x$height") }
+                    HandlerCompat.postDelayed(main, { onDone(copied) }, token, 0)
+                }, handler)
+            }.isSuccess
+            if (!requested) HandlerCompat.postDelayed(main, { onDone(null) }, token, 0)
+        }, token, 0)
+    }
+
+    /** After any copy already queued from it, so none reads a released Surface. */
+    fun release(surface: Surface) {
+        handler.post { surface.release() }
+    }
+
+    /** Drops copies not yet made or delivered for [token]. */
+    fun cancel(token: Any) {
+        handler.removeCallbacksAndMessages(token)
+        main.removeCallbacksAndMessages(token)
+    }
+}
 
 /**
  * Where the current video's controls go: the viewer draws them in its own bottom overlay,
@@ -403,20 +477,26 @@ private fun ExoVideoPlayer(
     // Drawn over the video mid-scrub while the decoder catches up.
     var preview by remember(player) { mutableStateOf<ImageBitmap?>(null) }
 
+    // Our own handle on the TextureView's buffer queue, for PixelCopy: ExoPlayer keeps its Surface.
+    val copySource = remember(player) { PreviewCopySource() }
+
     // A copy of the picture, taken just after it reaches the screen: a small GPU read-back,
-    // about two or three times a second of video.
+    // about two or three times a second of video. TextureView.getBitmap did it on the main
+    // thread, 4-25 ms a time and up to 64 ms, which a trace showed as 90 ms frames during
+    // playback; PixelCopy waits for it on a background thread instead.
     fun capturePreview(bucket: Long) {
-        val view = textureView[0]
-        val frame = if (view != null && view.isAvailable) {
-            val w = if (aspect >= 1f) PREVIEW_LONG_SIDE else (PREVIEW_LONG_SIDE * aspect).toInt()
-            val h = if (aspect >= 1f) (PREVIEW_LONG_SIDE / aspect).toInt() else PREVIEW_LONG_SIDE
-            // One pixel bigger all round, then trimmed: scaling down samples the decoder's
-            // padding at the edges, which showed as a green line along the preview.
-            view.getBitmap(w.coerceAtLeast(1) + 2, h.coerceAtLeast(1) + 2)
-                ?.let { Bitmap.createBitmap(it, 1, 1, it.width - 2, it.height - 2) }
-                ?.asImageBitmap()
-        } else null
-        previews.put(bucket, frame)
+        val surface = textureView[0]?.takeIf { it.isAvailable }?.surfaceTexture?.let(copySource::surfaceFor)
+        if (surface == null) {
+            previews.put(bucket, null)
+            return
+        }
+        val w = if (aspect >= 1f) PREVIEW_LONG_SIDE else (PREVIEW_LONG_SIDE * aspect).toInt()
+        val h = if (aspect >= 1f) (PREVIEW_LONG_SIDE / aspect).toInt() else PREVIEW_LONG_SIDE
+        // One pixel bigger all round, then trimmed: scaling down samples the decoder's
+        // padding at the edges, which showed as a green line along the preview.
+        PreviewCopier.copy(surface, w.coerceAtLeast(1) + 2, h.coerceAtLeast(1) + 2, token = previews) { copied ->
+            previews.put(bucket, copied?.let { Bitmap.createBitmap(it, 1, 1, it.width - 2, it.height - 2).asImageBitmap() })
+        }
     }
 
     DisposableEffect(player) {
@@ -438,7 +518,9 @@ private fun ExoVideoPlayer(
         onDispose {
             player.clearVideoFrameMetadataListener(frames)
             main.removeCallbacksAndMessages(null)
+            PreviewCopier.cancel(token = previews)
             previews.clear()
+            copySource.release()
         }
     }
 
@@ -482,7 +564,12 @@ private fun ExoVideoPlayer(
         onDispose {
             player.removeListener(listener)
             if (rememberPosition) VideoPositions.put(context, item.id, player.currentPosition, player.duration)
-            player.release()
+            // release() waits for the playback thread, 25-50 ms of the main thread in a trace,
+            // inside the very frame the page left on. Silenced and stopped now (both return at
+            // once), released once the motion is over.
+            player.volume = 0f
+            player.stop()
+            Handler(Looper.getMainLooper()).postDelayed({ player.release() }, PLAYER_RELEASE_DELAY_MS)
         }
     }
 

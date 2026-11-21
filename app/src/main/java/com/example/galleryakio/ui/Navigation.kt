@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivity
 import android.widget.Toast
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -48,6 +49,8 @@ sealed interface MediaSource {
     /** A file another app opened with this one: [GalleryViewModel.externalItem]. */
     data object External : MediaSource
     data class Album(val relativePath: String) : MediaSource
+    /** The folder of a file another app opened with this one, in file-manager (name) order. */
+    data class Folder(val relativePath: String) : MediaSource
 
     fun encode(): String = when (this) {
         All -> "all"
@@ -56,6 +59,7 @@ sealed interface MediaSource {
         Videos -> "videos"
         Custom -> "custom"
         is Album -> "album:$relativePath"
+        is Folder -> "folder:$relativePath"
     }
 
     companion object {
@@ -65,6 +69,7 @@ sealed interface MediaSource {
             s == "custom" -> Custom
             s == "videos" -> Videos
             s.startsWith("album:") -> Album(s.removePrefix("album:"))
+            s.startsWith("folder:") -> Folder(s.removePrefix("folder:"))
             else -> All
         }
     }
@@ -90,9 +95,19 @@ private const val KEY_FROM_EDITOR = "from_editor"
 
 @Composable
 fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController = rememberNavController()) {
-    val opened = viewModel.externalItem
+    val activity = LocalActivity.current
+    val opened = viewModel.externalOpen
     LaunchedEffect(opened) {
-        if (opened != null) navController.navigate(Routes.photo(opened.id, MediaSource.External))
+        if (opened == null) return@LaunchedEffect
+        val location = opened.location
+        val route = if (location != null) Routes.photo(location.id, MediaSource.Folder(location.relativePath))
+        else Routes.photo(opened.item.id, MediaSource.External)
+        // Opened from another app, the viewer is all there is: back returns to that app.
+        navController.navigate(route) { popUpTo(navController.graph.id) { inclusive = true } }
+    }
+    // Leaving the viewer with nothing under it (opened from another app) closes this app.
+    val leaveViewer: () -> Unit = {
+        if (navController.previousBackStackEntry == null) activity?.finish() else navController.popBackStack()
     }
     NavHost(
         navController = navController,
@@ -146,7 +161,7 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
                     viewModel = viewModel,
                     initialId = entry.arguments?.getLong("id") ?: 0L,
                     source = MediaSource.decode(entry.arguments?.getString("source") ?: "all"),
-                    onBack = navController::popBackStack,
+                    onBack = leaveViewer,
                     onEdit = { item ->
                         entry.savedStateHandle[KEY_FROM_EDITOR] = true
                         navController.navigate(Routes.editor(item.id))

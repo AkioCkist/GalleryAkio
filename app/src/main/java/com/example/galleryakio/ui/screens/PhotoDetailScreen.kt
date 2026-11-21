@@ -17,6 +17,10 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.runtime.mutableLongStateOf
+import com.example.galleryakio.data.FolderSortBy
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import android.content.ActivityNotFoundException
@@ -169,7 +173,7 @@ fun PhotoDetailScreen(
     val context = LocalContext.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val items = remember(library, source, settings.albumSortOrder, settings.favoriteIds) {
+    val items = remember(library, source, settings.albumSortOrder, settings.favoriteIds, settings.folderSortBy, settings.folderSortReversed) {
         when (source) {
             MediaSource.All -> library.visible
             MediaSource.Favorites -> viewModel.favorites()
@@ -177,6 +181,7 @@ fun PhotoDetailScreen(
             MediaSource.External -> listOfNotNull(viewModel.externalItem)
             MediaSource.Custom -> library.all.associateBy { it.id }.let { byId -> viewModel.customList.mapNotNull { byId[it.id] } }
             is MediaSource.Album -> viewModel.albumItems(source.relativePath, settings.albumSortOrder)
+            is MediaSource.Folder -> viewModel.folderItems(source.relativePath, settings.folderSortBy, settings.folderSortReversed)
         }
     }
     if (items.isEmpty()) {
@@ -186,7 +191,20 @@ fun PhotoDetailScreen(
 
     val startIndex = remember { items.indexOfFirst { it.id == initialId }.coerceAtLeast(0) }
     val pager = rememberPagerState(initialPage = startIndex) { items.size }
+    // Re-sorting (or a library reload) moves the photo on screen to a new page: follow it there.
+    val latestItems by rememberUpdatedState(items)
+    var shownId by remember { mutableLongStateOf(initialId) }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.currentPage }.collect { page -> latestItems.getOrNull(page)?.let { shownId = it.id } }
+    }
+    LaunchedEffect(items) {
+        val page = items.indexOfFirst { it.id == shownId }
+        if (page >= 0 && page != pager.currentPage) pager.scrollToPage(page)
+    }
     val current = items.getOrNull(pager.currentPage.coerceIn(0, items.lastIndex)) ?: return
+    // Tells the grid which photo to bring on screen when the viewer closes.
+    SideEffect { TileBounds.viewerId = if (current.id == initialId) TileBounds.NO_ID else current.id }
+    DisposableEffect(Unit) { onDispose { TileBounds.viewerId = TileBounds.NO_ID } }
 
     var overlay by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
@@ -394,6 +412,10 @@ fun PhotoDetailScreen(
                 onRename = { renaming = true },
                 onAdvanced = { showAdvanced = true },
                 external = source == MediaSource.External,
+                // Only a folder opened from a file manager: albums keep their own order.
+                folderSort = if (source is MediaSource.Folder) settings.folderSortBy else null,
+                folderSortReversed = settings.folderSortReversed,
+                onFolderSortChange = viewModel.settingsRepo::setFolderSort,
             )
         }
         FadingOverlay({ overlay }, barsAlpha, onReveal = { overlay = true }, modifier = Modifier.align(Alignment.BottomCenter)) {
@@ -544,6 +566,9 @@ private fun TopBar(
     onRename: () -> Unit,
     onAdvanced: () -> Unit,
     external: Boolean,
+    folderSort: FolderSortBy?,
+    folderSortReversed: Boolean,
+    onFolderSortChange: (FolderSortBy, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -585,6 +610,16 @@ private fun TopBar(
             GlassButton(backdrop, painterResource(R.drawable.more2), "More") { menu = true }
             GlassMenu(expanded = menu, onDismiss = { menu = false }) {
                 if (!external) MoreItem(R.drawable.info, "DETAILS") { menu = false; onDetails() }
+                if (folderSort != null) {
+                    // Both stay open on a tap, stepping through the choices like WHEN LEAVING.
+                    GlassMenuItem(rememberVectorPainter(Icons.AutoMirrored.Rounded.Sort), "SORT BY", folderSort.label) {
+                        val all = FolderSortBy.entries
+                        onFolderSortChange(all[(folderSort.ordinal + 1) % all.size], false)
+                    }
+                    GlassMenuItem(rememberVectorPainter(Icons.Rounded.SwapVert), "ORDER", folderOrderLabel(folderSort, folderSortReversed)) {
+                        onFolderSortChange(folderSort, !folderSortReversed)
+                    }
+                }
                 if (item.isVideo) {
                     // Stays open on a tap: it steps through the choices and shows the one picked.
                     GlassMenuItem(rememberVectorPainter(Icons.AutoMirrored.Rounded.ExitToApp), "WHEN LEAVING", leaveAction.label) {
@@ -614,6 +649,12 @@ private fun TopBar(
             }
         }
     }
+}
+
+private fun folderOrderLabel(sortBy: FolderSortBy, reversed: Boolean): String = when (sortBy) {
+    FolderSortBy.NAME, FolderSortBy.TYPE -> if (reversed) "Z → A" else "A → Z"
+    FolderSortBy.DATE -> if (reversed) "Oldest first" else "Newest first"
+    FolderSortBy.SIZE -> if (reversed) "Smallest first" else "Largest first"
 }
 
 /** Round glass button, the size of the video player's controls. */

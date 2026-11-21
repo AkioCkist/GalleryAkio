@@ -17,8 +17,9 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Phones only: ML Kit alone adds tens of MB for each ABI it ships.
-        ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a") }
+        // 64-bit phones only: each extra ABI repeats every native library (VLC, FFmpeg, RAW...),
+        // and they're stored uncompressed, so it costs that much storage once installed too.
+        ndk { abiFilters += setOf("arm64-v8a") }
     }
 
     buildTypes {
@@ -81,10 +82,12 @@ dependencies {
     implementation(libs.nextlib.media3ext)
     // VLC, for the files ExoPlayer can't open at all (WMV, RealMedia, Blu-ray M2TS...).
     implementation(libs.libvlc)
-    // On-device search: labels, faces and text, all with bundled models (works offline).
+    // On-device search: labels, faces and text. Models come through Google Play services
+    // (downloaded once, shared with other apps) instead of ~38 MB bundled in the APK.
     implementation(libs.mlkit.image.labeling)
     implementation(libs.mlkit.face.detection)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.play.services.base)
     implementation(libs.kotlinx.coroutines.play.services)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)

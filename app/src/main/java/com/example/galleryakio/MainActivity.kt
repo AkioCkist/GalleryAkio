@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openFromIntent(intent: Intent?) {
         val uri = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
-        viewModel.externalItem = externalItem(uri, intent.type)
+        viewModel.openExternal(externalItem(uri, intent.type), uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,7 +76,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Start the MediaStore query now, in parallel with inflating the first frame.
         if (hasMediaAccess(this)) viewModel.start()
-        openFromIntent(intent)
+        // Only on a fresh start: after rotation or process death the nav state already has it.
+        if (savedInstanceState == null) openFromIntent(intent)
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             GalleryTheme(theme = settings.theme, darkMode = settings.darkMode) {

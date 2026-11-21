@@ -68,6 +68,7 @@ import androidx.navigation.NavController
 import com.example.galleryakio.R
 import com.example.galleryakio.data.MediaItem
 import com.example.galleryakio.data.search.IndexProgress
+import com.example.galleryakio.data.search.ModelState
 import com.example.galleryakio.data.search.SearchCategory
 import com.example.galleryakio.ui.CategorySummary
 import com.example.galleryakio.ui.FaceFilter
@@ -337,6 +338,17 @@ private fun AnalysisCard(progress: IndexProgress, onClick: () -> Unit) {
             onClick,
         )
         return
+    }
+    when (progress.models) {
+        ModelState.DOWNLOADING -> {
+            InfoCard("DOWNLOADING MODELS", "Getting the search models from Google Play services. Analysis starts when they're ready.", onClick)
+            return
+        }
+        ModelState.UNAVAILABLE -> {
+            InfoCard("MODELS UNAVAILABLE", "Couldn't get the search models from Google Play services. Connect to the internet; it tries again when photos change.", onClick)
+            return
+        }
+        ModelState.READY -> Unit
     }
     if (progress.total == 0) return
     Surface(

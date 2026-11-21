@@ -40,6 +40,13 @@ object TileBounds {
      */
     var hiddenId by mutableLongStateOf(NO_ID)
 
+    /**
+     * Media id the viewer is on, once paged away from the photo it opened with (else [NO_ID]).
+     * The grid under the viewer, recomposed when it closes, scrolls this tile into view so the
+     * user comes back to where they stopped reading, and the photo has a tile to shrink into.
+     */
+    var viewerId by mutableLongStateOf(NO_ID)
+
     const val NO_ID = Long.MIN_VALUE
 
     internal fun add(node: TileBoundsNode) {

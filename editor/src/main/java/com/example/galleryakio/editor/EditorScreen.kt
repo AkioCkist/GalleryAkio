@@ -193,7 +193,7 @@ internal fun EditorTopBar(
     onRedo: () -> Unit,
     onRevert: () -> Unit,
     onSave: () -> Unit,
-    /** Format and quality, for pictures. */
+    /** Every export setting: format, resolution, bitrate and the rest. */
     onSaveAs: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -209,9 +209,9 @@ internal fun EditorTopBar(
         GlassTextButton("Save", enabled = canRevert, onClick = onSave)
         if (onSaveAs != null) {
             Box {
-                GlassIcon(Icons.Rounded.MoreVert, "More options", enabled = canRevert) { menu = true }
+                GlassIcon(Icons.Rounded.MoreVert, "More options") { menu = true }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Save as…") }, onClick = { menu = false; onSaveAs() })
+                    DropdownMenuItem(text = { Text("Export settings…") }, onClick = { menu = false; onSaveAs() })
                 }
             }
         }
@@ -254,6 +254,7 @@ internal fun CenteredRow(
     val state: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = selected)
     val choose by rememberUpdatedState(onSelect)
     val currentCount by rememberUpdatedState(count)
+    val currentSelected by rememberUpdatedState(selected)
     LaunchedEffect(selected) {
         if (!state.isScrollInProgress) state.animateScrollToItem(selected)
     }
@@ -265,7 +266,8 @@ internal fun CenteredRow(
                 val info = state.layoutInfo
                 val center = (info.viewportStartOffset + info.viewportEndOffset) / 2
                 val nearest = info.visibleItemsInfo.minByOrNull { abs(it.offset + it.size / 2 - center) } ?: return@collect
-                if (nearest.index in 0 until currentCount) choose(nearest.index)
+                // Only a new choice: choosing the same filter again would reset its strength.
+                if (nearest.index in 0 until currentCount && nearest.index != currentSelected) choose(nearest.index)
             }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -443,30 +445,6 @@ internal fun ExportOverlay(progress: Float?, onCancel: () -> Unit) {
             TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
         }
     }
-}
-
-@Composable
-internal fun ImageSaveDialog(onDismiss: () -> Unit, onSave: (ImageFormat, Int) -> Unit) {
-    var format by remember { mutableStateOf(ImageFormat.JPEG) }
-    var quality by remember { mutableFloatStateOf(95f) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Save as new file") },
-        text = {
-            Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ImageFormat.entries.forEach { Chip(it.label, it == format) { format = it } }
-                }
-                if (format.hasQuality) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("Quality ${quality.roundToInt()}", fontSize = 13.sp)
-                    Slider(value = quality, onValueChange = { quality = it }, valueRange = 50f..100f)
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onSave(format, quality.roundToInt()) }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 @Composable

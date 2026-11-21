@@ -21,9 +21,18 @@ import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import coil3.Extras
+import coil3.compose.AsyncImagePainter
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,7 +87,10 @@ fun MediaThumbnail(
     // Decode at one of three fixed sizes, so pinching between nearby column counts
     // reuses the bitmaps already in memory instead of decoding every tile again.
     val bucket = thumbnailBucket(cellSizePx)
-    val request = remember(item.uri, bucket) {
+    // A failed load would otherwise leave the tile empty until it scrolls away and back.
+    var attempt by remember(item.uri, bucket) { mutableIntStateOf(0) }
+    var failed by remember(item.uri, bucket) { mutableStateOf(false) }
+    val request = remember(item.uri, bucket, attempt) {
         // While this size decodes, show any other size already in memory, so a tile that
         // pinching moved into a new bucket never flashes empty.
         val cache = SingletonImageLoader.get(context).memoryCache
@@ -86,7 +98,16 @@ fun MediaThumbnail(
         else THUMBNAIL_BUCKETS.sortedBy { abs(it - bucket) }
             .firstOrNull { it != bucket && cache[MemoryCache.Key(thumbnailKey(item.id, it))] != null }
             ?.let { thumbnailKey(item.id, it) }
-        thumbnailRequest(context, item, bucket).placeholderMemoryCacheKey(placeholder).build()
+        thumbnailRequest(context, item, bucket).placeholderMemoryCacheKey(placeholder)
+            .apply { extras[THUMBNAIL_ATTEMPT] = attempt }
+            .build()
+    }
+    if (failed && attempt < THUMBNAIL_RETRIES) {
+        LaunchedEffect(attempt) {
+            delay(400L shl attempt)
+            failed = false
+            attempt++
+        }
     }
     Box(modifier.background(LocalCustomColors.current.shimmer)) {
         AsyncImage(
@@ -94,6 +115,12 @@ fun MediaThumbnail(
             contentDescription = item.displayName,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
+            onState = { state ->
+                if (state is AsyncImagePainter.State.Error) {
+                    Log.w(THUMB_TAG, "Thumbnail failed: id=${item.id} ${item.mimeType} attempt=$attempt", state.result.throwable)
+                    failed = true
+                }
+            },
         )
         if (selectionMode) {
             if (selected) Box(Modifier.fillMaxSize().background(Color(0x55000000)))
@@ -108,6 +135,14 @@ fun MediaThumbnail(
 }
 
 private val THUMBNAIL_BUCKETS = intArrayOf(256, 512, 1024)
+
+private const val THUMB_TAG = "GalleryThumb"
+
+/** Tries after a failed grid thumbnail, each waiting twice as long as the one before. */
+private const val THUMBNAIL_RETRIES = 3
+
+/** Makes a retried request differ from the failed one; not part of the memory cache key. */
+private val THUMBNAIL_ATTEMPT = Extras.Key(default = 0)
 
 fun thumbnailBucket(cellSizePx: Int): Int = when {
     cellSizePx <= 256 -> 256

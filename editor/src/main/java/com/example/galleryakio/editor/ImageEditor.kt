@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -83,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -215,9 +217,12 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
             val current = recipe
             rendered = withContext(Dispatchers.Default) {
                 val base = source.oriented(current).transformed(current).cropped(current.crop)
-                val sameFrame = facesFor?.let { it.turns == key.turns && it.flipped == key.flipped && it.crop == key.crop && it.straighten == key.straighten }
+                val sameFrame = facesFor?.let {
+                    it.turns == key.turns && it.flipped == key.flipped && it.crop == key.crop && it.straighten == key.straighten &&
+                        it.skewVertical == key.skewVertical && it.skewHorizontal == key.skewHorizontal
+                }
                 if (!current.face.isZero && sameFrame != true) {
-                    faces = runCatching { detectFaces(base) }.getOrDefault(emptyList())
+                    faces = runCatching { detectFaces(context, base) }.getOrDefault(emptyList())
                     facesFor = key
                 }
                 base.withPixelEffects(context, current, faces.orEmpty())
@@ -235,16 +240,22 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
 
     val dirty = recipe != EditRecipe()
     DiscardGuard(dirty, onClose)
+    // Back leaves Spot color or Face effects as Cancel does, not the whole editor.
+    BackHandler(enabled = moreTool != null && editingText == null) {
+        history.cancelPreview()
+        moreTool = null
+    }
 
     val backdrop = rememberLayerBackdrop()
     var root by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var pictureBounds by remember { mutableStateOf(Rect.Zero) }
     val filter = remember(recipe.preset, recipe.presetStrength, recipe.adjust) { ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(recipe.colorMatrix().array)) }
 
-    fun save(format: ImageFormat, quality: Int) {
+    val defaultName = remember(displayName) { "${displayName.substringBeforeLast('.')}_edit" }
+    fun save(fileName: String, settings: ImageExportSettings) {
         exportJob = scope.launch {
             try {
-                onSaved(exportImage(context, uri, displayName, recipe, format, quality))
+                onSaved(exportImage(context, uri, fileName, recipe, settings))
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
                 Toast.makeText(context, error.exportMessage(), Toast.LENGTH_LONG).show()
@@ -256,9 +267,18 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
 
     CompositionLocalProvider(LocalEditorBackdrop provides backdrop) {
         Box(Modifier.fillMaxSize().onGloballyPositioned { root = it }) {
-            // What the glass bends: changes only when the crop or the pixel effects do.
-            val under = rendered
+            // What the glass bends: the picture as it sits on screen, without colours. In the crop
+            // tool that's the whole turned picture where CropCanvas puts it, dimmed as most of it
+            // is there; it isn't moved by the straighten dial or a crop drag, so those don't redo
+            // the glass every frame.
+            val cropping = tool == TOOL_CROP && oriented != null && proxy != null
+            val under = when {
+                cropping -> oriented
+                comparing -> proxy
+                else -> rendered
+            }
             val underImage = remember(under) { under?.asImageBitmap() }
+            val cropInset = with(LocalDensity.current) { CROP_INSET.toPx() }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -266,12 +286,16 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
                     .drawBehind {
                         drawRect(Color.Black)
                         val image = underImage ?: return@drawBehind
-                        val fit = fitRect(image.width, image.height, pictureBounds.size)
+                        val box = pictureBounds.size
+                        val fit = if (cropping) cropArea(image.width, image.height, box.width, box.height, cropInset)
+                        else fitRect(image.width, image.height, box)
+                        val at = fit.translate(pictureBounds.topLeft)
                         drawImage(
                             image,
-                            dstOffset = IntOffset((pictureBounds.left + fit.left).toInt(), (pictureBounds.top + fit.top).toInt()),
-                            dstSize = IntSize(fit.width.toInt(), fit.height.toInt()),
+                            dstOffset = IntOffset(at.left.roundToInt(), at.top.roundToInt()),
+                            dstSize = IntSize(at.width.roundToInt(), at.height.roundToInt()),
                         )
+                        if (cropping) drawRect(Color.Black.copy(alpha = 0.6f), at.topLeft, at.size)
                     },
             )
 
@@ -289,7 +313,8 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
                             cropRatio = null
                             cropRatioLabel = "Free"
                         },
-                        onSave = { save(ImageFormat.JPEG, 95) },
+                        // The settings last chosen in Export settings, full resolution by default.
+                        onSave = { save(defaultName, ExportPrefs.image(context)) },
                         onSaveAs = { saving = true },
                     )
                 } else {
@@ -436,9 +461,18 @@ internal fun ImageEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
                 )
             }
             if (saving) {
-                ImageSaveDialog(onDismiss = { saving = false }) { format, quality ->
+                val sourceSize by produceState<Pair<Int, Int>?>(null, uri) { value = withContext(Dispatchers.IO) { probeImageSize(context, uri) } }
+                ImageExportSheet(
+                    sourceSize = sourceSize,
+                    sourceMime = remember(uri) { context.contentResolver.getType(uri) },
+                    recipe = recipe,
+                    defaultName = defaultName,
+                    initial = remember { ExportPrefs.image(context) },
+                    onDismiss = { saving = false },
+                ) { fileName, settings ->
                     saving = false
-                    save(format, quality)
+                    ExportPrefs.save(context, settings)
+                    save(fileName, settings)
                 }
             }
             exportJob?.let { job -> ExportOverlay(null) { job.cancel() } }
@@ -454,6 +488,8 @@ private fun PicturePreview(bitmap: Bitmap?, filter: ColorFilter?, marks: List<Ma
     val image = remember(bitmap) { bitmap?.asImageBitmap() }
     // Its own layer: this changes on every step of a dial, and the glass mustn't be recorded with it.
     Canvas(modifier.graphicsLayer { }.fillMaxSize()) {
+        // Opaque, so the copy the glass bends never shows beside a picture of another shape.
+        drawRect(Color.Black)
         val current = image ?: return@Canvas
         val fit = fitRect(current.width, current.height, size)
         drawImage(

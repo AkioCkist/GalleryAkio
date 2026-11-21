@@ -52,6 +52,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val MIN_CROP = 0.08f
+/** Room around the picture in the crop tool, so the frame's corners can be grabbed. */
+internal val CROP_INSET = 20.dp
 private val RATIOS = listOf("Free" to null, "1:1" to 1f, "4:5" to 0.8f, "3:4" to 0.75f, "4:3" to 4f / 3f, "9:16" to 9f / 16f, "16:9" to 16f / 9f)
 
 /**
@@ -81,7 +83,7 @@ internal fun CropCanvas(
             .fillMaxSize()
             .graphicsLayer { }
             .pointerInput(picture.width, picture.height) {
-                val inset = 20.dp.toPx()
+                val inset = CROP_INSET.toPx()
                 var edges = Edges()
                 detectDragGestures(
                     onDragStart = { at ->
@@ -97,7 +99,9 @@ internal fun CropCanvas(
                 }
             },
     ) {
-        val area = fitted(picture, size.width, size.height, 20.dp.toPx())
+        val area = fitted(picture, size.width, size.height, CROP_INSET.toPx())
+        // Opaque, so nothing under this layer can show around the picture.
+        drawRect(Color.Black)
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
             native.save()
@@ -172,16 +176,47 @@ private fun CropFraction.dragged(edges: Edges, dx: Float, dy: Float, ratio: Floa
     var r = if (edges.right) (right + dx).coerceIn(left + MIN_CROP, 1f) else right
     var b = if (edges.bottom) (bottom + dy).coerceIn(top + MIN_CROP, 1f) else bottom
     if (ratio != null) {
-        // Follows the width, growing away from the side held still, and stops at the picture's edge.
-        var w = r - l
+        // Follows the width, or the height when only the top or bottom is dragged. It grows away from
+        // the side held still, or both ways from the middle when neither side of that axis moves,
+        // and stops at the picture's edge.
+        var w = if (edges.left || edges.right) r - l else (b - t) * ratio
         var h = w / ratio
-        val roomY = if (edges.top) b else 1f - t
+        val cx = (left + right) / 2f
+        val cy = (top + bottom) / 2f
+        val roomX = when {
+            edges.left -> r
+            edges.right -> 1f - l
+            else -> 2f * min(cx, 1f - cx)
+        }
+        val roomY = when {
+            edges.top -> b
+            edges.bottom -> 1f - t
+            else -> 2f * min(cy, 1f - cy)
+        }
+        if (w > roomX) {
+            w = roomX
+            h = w / ratio
+        }
         if (h > roomY) {
             h = roomY
             w = h * ratio
         }
-        if (edges.left) l = r - w else r = l + w
-        if (edges.top) t = b - h else b = t + h
+        when {
+            edges.left -> l = r - w
+            edges.right -> r = l + w
+            else -> {
+                l = cx - w / 2f
+                r = cx + w / 2f
+            }
+        }
+        when {
+            edges.top -> t = b - h
+            edges.bottom -> b = t + h
+            else -> {
+                t = cy - h / 2f
+                b = cy + h / 2f
+            }
+        }
     }
     return CropFraction(l, t, r, b)
 }
@@ -193,12 +228,17 @@ internal fun centeredCrop(ratio: Float): CropFraction {
     return CropFraction((1f - w) / 2f, (1f - h) / 2f, (1f + w) / 2f, (1f + h) / 2f)
 }
 
-private fun fitted(picture: Bitmap, width: Float, height: Float, inset: Float): Rect {
+private fun fitted(picture: Bitmap, width: Float, height: Float, inset: Float): Rect =
+    cropArea(picture.width, picture.height, width, height, inset)
+
+/** Where the crop tool puts a [pictureWidth] x [pictureHeight] picture in a [width] x [height] box. */
+internal fun cropArea(pictureWidth: Int, pictureHeight: Int, width: Float, height: Float, inset: Float): Rect {
+    if (pictureWidth <= 0 || pictureHeight <= 0) return Rect.Zero
     val w = max(1f, width - inset * 2f)
     val h = max(1f, height - inset * 2f)
-    val scale = min(w / picture.width, h / picture.height)
-    val fw = picture.width * scale
-    val fh = picture.height * scale
+    val scale = min(w / pictureWidth, h / pictureHeight)
+    val fw = pictureWidth * scale
+    val fh = pictureHeight * scale
     return Rect(Offset((width - fw) / 2f, (height - fh) / 2f), Size(fw, fh))
 }
 

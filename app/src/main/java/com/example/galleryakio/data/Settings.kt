@@ -31,6 +31,9 @@ data class GallerySettings(
     val rememberVideoPosition: Boolean = false,
     val videoLoop: Boolean = false,
     val videoLeaveAction: VideoLeaveAction = VideoLeaveAction.PAUSE,
+    /** Order of a folder opened from another app (a file manager). */
+    val folderSortBy: FolderSortBy = FolderSortBy.NAME,
+    val folderSortReversed: Boolean = false,
     val ai: AiSettings = AiSettings(),
     val gridStyle: GridStyle = GridStyle.NOTHING,
     val gridSpacing: GridSpacing = GridSpacing.AUTO,
@@ -43,6 +46,14 @@ enum class VideoLeaveAction(val label: String) {
     PAUSE("Pause"),
     KEEP_PLAYING("Keep playing"),
     PICTURE_IN_PICTURE("Picture in picture"),
+}
+
+/** How a folder opened from another app is ordered; each in its natural direction until reversed. */
+enum class FolderSortBy(val label: String) {
+    NAME("Name"),
+    DATE("Date"),
+    SIZE("Size"),
+    TYPE("Type"),
 }
 
 /** On-device AI search. Each part can be switched off to save battery and time. */
@@ -91,6 +102,8 @@ class SettingsRepository(context: Context) {
         rememberVideoPosition = prefs.getBoolean(KEY_REMEMBER_VIDEO_POSITION, false),
         videoLoop = prefs.getBoolean(KEY_VIDEO_LOOP, false),
         videoLeaveAction = runCatching { VideoLeaveAction.valueOf(prefs.getString(KEY_VIDEO_LEAVE_ACTION, null)!!) }.getOrDefault(VideoLeaveAction.PAUSE),
+        folderSortBy = runCatching { FolderSortBy.valueOf(prefs.getString(KEY_FOLDER_SORT_BY, null)!!) }.getOrDefault(FolderSortBy.NAME),
+        folderSortReversed = prefs.getBoolean(KEY_FOLDER_SORT_REVERSED, false),
         ai = AiSettings(
             enabled = prefs.getBoolean(KEY_AI_ENABLED, true),
             faces = prefs.getBoolean(KEY_AI_FACES, true),
@@ -151,6 +164,11 @@ class SettingsRepository(context: Context) {
     fun setVideoLoop(on: Boolean) = change({ it.copy(videoLoop = on) }) { putBoolean(KEY_VIDEO_LOOP, on) }
     fun setVideoLeaveAction(action: VideoLeaveAction) =
         change({ it.copy(videoLeaveAction = action) }) { putString(KEY_VIDEO_LEAVE_ACTION, action.name) }
+    fun setFolderSort(sortBy: FolderSortBy, reversed: Boolean) =
+        change({ it.copy(folderSortBy = sortBy, folderSortReversed = reversed) }) {
+            putString(KEY_FOLDER_SORT_BY, sortBy.name)
+            putBoolean(KEY_FOLDER_SORT_REVERSED, reversed)
+        }
 
     fun togglePinned(relativePath: String) = change({
         val pinned = if (relativePath in it.pinnedAlbums) it.pinnedAlbums - relativePath else it.pinnedAlbums + relativePath
@@ -201,6 +219,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_REMEMBER_VIDEO_POSITION = "remember_video_position"
         private const val KEY_VIDEO_LOOP = "video_loop"
         private const val KEY_VIDEO_LEAVE_ACTION = "video_leave_action"
+        private const val KEY_FOLDER_SORT_BY = "folder_sort_by"
+        private const val KEY_FOLDER_SORT_REVERSED = "folder_sort_reversed"
         private const val KEY_GRID_STYLE = "grid_style"
         private const val KEY_GRID_SPACING = "grid_spacing"
         private const val KEY_DATE_HEADERS = "show_date_headers"

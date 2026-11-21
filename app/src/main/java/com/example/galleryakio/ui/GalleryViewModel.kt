@@ -13,6 +13,9 @@ import com.example.galleryakio.data.GallerySettings
 import com.example.galleryakio.data.MediaItem
 import com.example.galleryakio.data.SortOption
 import com.example.galleryakio.data.SortOrder
+import com.example.galleryakio.data.FolderSortBy
+import com.example.galleryakio.data.StoreLocation
+import com.example.galleryakio.data.locateInMediaStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +39,28 @@ data class LibraryState(
     val visible: List<MediaItem> = emptyList(),
     val albums: List<Album> = emptyList(),
 )
+
+/** A file another app opened with this one; a fresh object per open, so opening the same file again still navigates. */
+class ExternalOpen(val item: MediaItem, val location: StoreLocation?)
+
+private val digits = Regex("\\d+|\\D+")
+
+/** "2.jpg" before "10.jpg", case ignored. */
+private val naturalNameOrder = Comparator<MediaItem> { a, b ->
+    val x = digits.findAll(a.displayName.lowercase()).map { it.value }.toList()
+    val y = digits.findAll(b.displayName.lowercase()).map { it.value }.toList()
+    for (i in 0 until minOf(x.size, y.size)) {
+        val p = x[i]
+        val q = y[i]
+        val c = if (p[0].isDigit() && q[0].isDigit()) {
+            val pn = p.trimStart('0')
+            val qn = q.trimStart('0')
+            if (pn.length != qn.length) pn.length - qn.length else pn.compareTo(qn)
+        } else p.compareTo(q)
+        if (c != 0) return@Comparator c
+    }
+    x.size - y.size
+}
 
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val gallery = app as GalleryApplication
@@ -116,6 +141,33 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The file another app last opened with this one. */
     var externalItem by mutableStateOf<MediaItem?>(null)
+        private set
+
+    /** Where to open [externalItem]: its folder when MediaStore knows it, else just the file. */
+    var externalOpen by mutableStateOf<ExternalOpen?>(null)
+        private set
+
+    fun openExternal(item: MediaItem, uri: android.net.Uri) {
+        viewModelScope.launch {
+            val location = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                runCatching { locateInMediaStore(getApplication<Application>().contentResolver, uri) }.getOrNull()
+            }
+            externalItem = item
+            externalOpen = ExternalOpen(item, location)
+        }
+    }
+
+    /** A folder's items, ordered the way file managers offer: names compare numbers by value. */
+    fun folderItems(relativePath: String, sortBy: FolderSortBy, reversed: Boolean): List<MediaItem> {
+        val order: Comparator<MediaItem> = when (sortBy) {
+            FolderSortBy.NAME -> naturalNameOrder
+            // Newest and largest first, as file managers default to.
+            FolderSortBy.DATE -> compareByDescending<MediaItem> { it.dateModified }.then(naturalNameOrder)
+            FolderSortBy.SIZE -> compareByDescending<MediaItem> { it.size }.then(naturalNameOrder)
+            FolderSortBy.TYPE -> compareBy<MediaItem> { it.displayName.substringAfterLast('.', "").lowercase() }.then(naturalNameOrder)
+        }
+        return library.value.all.filter { it.relativePath == relativePath }.sortedWith(if (reversed) order.reversed() else order)
+    }
 
     fun reshuffle() {
         randomSeed.value = Random.nextLong()

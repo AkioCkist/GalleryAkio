@@ -36,6 +36,7 @@ dependencies {
     implementation(libs.toolbox.gpuimage)
     implementation(libs.backdrop)
     implementation(libs.mlkit.face.detection)
+    implementation(libs.play.services.base)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.transformer)
     implementation(libs.media3.effect)

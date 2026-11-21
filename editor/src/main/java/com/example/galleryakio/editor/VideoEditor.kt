@@ -112,6 +112,8 @@ internal fun VideoEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
     val history = remember { History(VideoEdit()) { edit = it } }
     var tool by remember { mutableIntStateOf(TOOL_TRIM) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
+    var exportSettingsOpen by remember { mutableStateOf(false) }
+    val defaultName = remember(displayName) { "${displayName.substringBeforeLast('.')}_edit" }
     var progress by remember { mutableFloatStateOf(0f) }
     var isPlaying by remember { mutableStateOf(true) }
     var videoSize by remember { mutableStateOf(VideoSize.UNKNOWN) }
@@ -174,6 +176,21 @@ internal fun VideoEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
 
     val dirty = edit != VideoEdit()
     DiscardGuard(dirty, onClose)
+
+    fun startExport(fileName: String, settings: VideoExportSettings) {
+        player.pause()
+        progress = 0f
+        exportJob = scope.launch {
+            try {
+                onSaved(exportVideo(context, uri, fileName, edit, settings) { progress = it })
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                Toast.makeText(context, error.exportMessage(), Toast.LENGTH_LONG).show()
+            } finally {
+                exportJob = null
+            }
+        }
+    }
     val backdrop = rememberLayerBackdrop()
     var cropRatio by remember { mutableStateOf<Float?>(null) }
     var cropRatioLabel by remember { mutableStateOf("Free") }
@@ -192,19 +209,10 @@ internal fun VideoEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
                 onUndo = history::undo,
                 onRedo = history::redo,
                 onRevert = { history.commit(VideoEdit()) },
-                onSave = {
+                onSave = { startExport(defaultName, ExportPrefs.video(context)) },
+                onSaveAs = {
                     player.pause()
-                    progress = 0f
-                    exportJob = scope.launch {
-                        try {
-                            onSaved(exportVideo(context, uri, displayName, edit) { progress = it })
-                        } catch (error: Throwable) {
-                            if (error is CancellationException) throw error
-                            Toast.makeText(context, error.exportMessage(), Toast.LENGTH_LONG).show()
-                        } finally {
-                            exportJob = null
-                        }
-                    }
+                    exportSettingsOpen = true
                 },
             )
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -272,6 +280,22 @@ internal fun VideoEditor(uri: Uri, displayName: String, onClose: () -> Unit, onS
             ToolBar(TOOLS, tool) { tool = it }
         }
     }
+    }
+    if (exportSettingsOpen) {
+        val info by produceState<VideoSourceInfo?>(null, uri) { value = withContext(Dispatchers.IO) { probeVideo(context, uri) } }
+        val codecs by produceState(emptyList<VideoCodec>()) { value = withContext(Dispatchers.IO) { encodableCodecs() } }
+        VideoExportSheet(
+            info = info,
+            edit = edit,
+            codecs = codecs,
+            defaultName = defaultName,
+            initial = remember { ExportPrefs.video(context) },
+            onDismiss = { exportSettingsOpen = false },
+        ) { fileName, settings ->
+            exportSettingsOpen = false
+            ExportPrefs.save(context, settings)
+            startExport(fileName, settings)
+        }
     }
     exportJob?.let { job -> ExportOverlay(progress) { job.cancel() } }
 }

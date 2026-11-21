@@ -20,7 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,22 +40,32 @@ import coil3.request.maxBitmapSize
 import coil3.size.Size as CoilSize
 import com.example.galleryakio.data.developRaw
 import kotlin.math.floor
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Tile edge in decoded pixels. */
 private const val TILE_PX = 512
 
-/** Mid-pinch every frame can want other tiles; only start decoding once they hold still this long. */
-private const val SETTLE_MS = 50L
+/**
+ * How long a page has to stay on screen before its file is opened and the coarse level read in.
+ * A region decoder's first call is the slow one: Android's HEIC decoder decodes the whole frame
+ * (some 700 ms for 8000x6000 on the user's phone), JPEG indexes the file (about 85 ms); after
+ * that a 512 px tile takes 2-5 ms (TileDecodeBench). Paying it here, not at the first pinch, is
+ * what makes zooming sharp at once. Swiping past photos stays free.
+ */
+private const val PREFETCH_DELAY_MS = 400L
+
+/** Coarsest level looked at for a stand-in while a tile is missing. */
+private const val MAX_SAMPLE = 64
 
 /** A full screen of tiles is at most about 84 MB, so this also holds some of another zoom level. */
 private const val TILE_CACHE_BYTES = 128 * 1024 * 1024
@@ -63,17 +73,32 @@ private const val TILE_CACHE_BYTES = 128 * 1024 * 1024
 /** A photo read whole takes this much on its long side at most, some 64 MB of memory. RAW keeps its own size. */
 private const val WHOLE_MAX_PX = 4096
 
-/** A region decoder takes one call at a time anyway. */
+/**
+ * A region decoder takes one call at a time, and a second decoder of the same file is slower, not
+ * faster: each redoes the first-call work, and on HEIC they fight over the hardware decoder
+ * (3 decoders took 4x as long as one in TileDecodeBench).
+ */
 private val TILE_DISPATCHER = Dispatchers.IO.limitedParallelism(1)
 
 /** No antialiasing: it would leave a hairline along every edge where two tiles meet. */
 private val TILE_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
 
 /** One cell of the grid for [sample], in photo pixels as displayed (EXIF already applied). */
-private data class Tile(val sample: Int, val column: Int, val row: Int)
+private data class Tile(val sample: Int, val column: Int, val row: Int) {
+    /** The cell of the next coarser level that covers this one: the grids line up. */
+    fun parent() = Tile(sample * 2, column / 2, row / 2)
+
+    /** The cells of the next finer level inside this one; those past the photo's edge are never cached. */
+    fun children(): List<Tile> {
+        val s = sample / 2
+        return listOf(Tile(s, column * 2, row * 2), Tile(s, column * 2 + 1, row * 2), Tile(s, column * 2, row * 2 + 1), Tile(s, column * 2 + 1, row * 2 + 1))
+    }
+}
 
 /** The grid cells a view of the photo needs. Empty when the screen-sized photo is good enough. */
 private data class TileRange(val sample: Int, val columns: IntRange, val rows: IntRange) {
+    fun all(): List<Tile> = columns.flatMap { c -> rows.map { r -> Tile(sample, c, r) } }
+
     /** Those at the centre of the screen first. */
     fun tiles(): List<Tile> {
         val midColumn = (columns.first + columns.last) / 2f
@@ -217,9 +242,7 @@ private fun orientationMatrix(exif: ExifInterface?, width: Int, height: Int): Ma
 @Composable
 fun SharpTiles(uri: Uri, zoom: ZoomState, isCurrentPage: Boolean, raw: Boolean = false, developNow: Boolean = false) {
     val context = LocalContext.current
-    val tiles = remember(uri) { mutableStateMapOf<Tile, Bitmap>() }
     var source by remember(uri) { mutableStateOf<TileSource?>(null) }
-    var currentSample by remember(uri) { mutableStateOf(0) }
     val cache = remember(uri) { TileCache() }
     val zoomed by remember(zoom) { derivedStateOf { zoom.scale.value > ZOOMED_SCALE } }
     // No reading it a part at a time: RAW, and what Android's region decoder doesn't take.
@@ -239,41 +262,58 @@ fun SharpTiles(uri: Uri, zoom: ZoomState, isCurrentPage: Boolean, raw: Boolean =
         onDispose { context.unregisterComponentCallbacks(callbacks) }
     }
 
+    // Drawn from the cache; bumped when a tile lands so the Canvas draws again.
+    var landed by remember(uri) { mutableIntStateOf(0) }
+    var range by remember(uri) { mutableStateOf<TileRange?>(null) }
+
     // The file stays open and its tiles stay cached until the page is left, not just until the
     // photo is zoomed back out: zooming in again then shows them at once.
     LaunchedEffect(uri, isCurrentPage) {
         if (!isCurrentPage) return@LaunchedEffect
-        snapshotFlow { zoomed }.first { it }
+        // Opened early on a photo that stays on screen, at once when zoomed sooner.
+        withTimeoutOrNull(PREFETCH_DELAY_MS) { snapshotFlow { zoomed }.first { it } }
+        snapshotFlow { zoom.size }.first { it.width > 0 && it.height > 0 }
         val opened = if (raw) null else withContext(TILE_DISPATCHER) { openTileSource(context, uri) }
         if (opened == null) {
+            // Read whole only once zoomed: it is slow and big.
+            snapshotFlow { zoomed }.first { it }
             whole = true
             return@LaunchedEffect
         }
         source = opened
         try {
-            snapshotFlow { if (zoomed) opened.rangeFor(zoom.size, zoom.scale.value, zoom.offset) else null }
-                .distinctUntilChanged()
-                .collectLatest { range ->
-                    if (range == null) {
-                        tiles.clear()
-                        return@collectLatest
-                    }
-                    val wanted = range.tiles()
-                    currentSample = range.sample
-                    // Other resolutions stay as the backdrop until this one has filled in.
-                    tiles.keys.retainAll { it.sample != range.sample || it in wanted }
-                    for (tile in wanted) cache[tile]?.let { tiles[tile] = it }
-                    delay(SETTLE_MS)
-                    for (tile in wanted) {
-                        if (tile in tiles) continue
-                        // Cached on the decoding thread: a tile finished as the view moves on still counts.
-                        tiles[tile] = withContext(TILE_DISPATCHER) { opened.decode(tile)?.also { cache.put(tile, it) } } ?: continue
-                    }
-                    tiles.keys.retainAll { it in wanted }
+            coroutineScope {
+                val wanted = MutableStateFlow<List<Tile>>(emptyList())
+                launch {
+                    snapshotFlow { if (zoomed) opened.rangeFor(zoom.size, zoom.scale.value, zoom.offset) else null }
+                        .distinctUntilChanged()
+                        .collect { now ->
+                            range = now
+                            // The whole photo at the first level past the screen-sized image, last:
+                            // it warms the decoder up and stands in wherever a finer tile is missing.
+                            val base = opened.rangeFor(zoom.size, 1f, Offset.Zero)?.tiles().orEmpty()
+                            wanted.value = (now?.tiles().orEmpty() + base).distinct()
+                        }
                 }
+                // No waiting for the fingers to rest: every tile decoded mid-pinch is one less after
+                // it, and one that is no longer wanted is still cached. Each turn takes the first tile
+                // still missing from what the view wants now.
+                val failed = HashSet<Tile>()
+                while (true) {
+                    val list = wanted.value
+                    val next = list.firstOrNull { it !in failed && cache[it] == null }
+                    if (next == null) {
+                        wanted.first { it !== list }
+                        continue
+                    }
+                    // Cached on the decoding thread: a tile finished as the page is left still counts.
+                    val bitmap = withContext(TILE_DISPATCHER) { opened.decode(next)?.also { cache.put(next, it) } }
+                    if (bitmap == null) failed += next else landed++
+                }
+            }
         } finally {
             source = null
-            tiles.clear()
+            range = null
             withContext(NonCancellable + TILE_DISPATCHER) {
                 opened.close()
                 cache.evictAll()
@@ -287,13 +327,36 @@ fun SharpTiles(uri: Uri, zoom: ZoomState, isCurrentPage: Boolean, raw: Boolean =
     }
     val photo = source ?: return
     Canvas(Modifier.fillMaxSize()) {
+        // Read so a landed tile draws again.
+        if (landed < 0) return@Canvas
+        val view = range ?: return@Canvas
         val fit = min(size.width / photo.width, size.height / photo.height)
         val left = (size.width - photo.width * fit) / 2f
         val top = (size.height - photo.height * fit) / 2f
+        // Every cell of the view, and for one not decoded yet the nearest coarser tile under it
+        // plus any finer ones already in (zooming back out), so no part waits on the blurry base.
+        val draws = ArrayList<Pair<Tile, Bitmap>>()
+        val standIns = HashSet<Tile>()
+        for (tile in view.all()) {
+            val bitmap = cache[tile]
+            if (bitmap != null) {
+                draws += tile to bitmap
+                continue
+            }
+            var parent = tile
+            while (parent.sample < MAX_SAMPLE) {
+                parent = parent.parent()
+                val coarse = cache[parent] ?: continue
+                if (standIns.add(parent)) draws += parent to coarse
+                break
+            }
+            if (tile.sample > 1) for (child in tile.children()) cache[child]?.let { draws += child to it }
+        }
+        // Coarsest first, the finest on top.
+        draws.sortByDescending { it.first.sample }
         val target = RectF()
         drawIntoCanvas { canvas ->
-            // Coarsest first, the resolution being filled in last, on top of everything.
-            for ((tile, bitmap) in tiles.entries.sortedByDescending { if (it.key.sample == currentSample) 0 else max(it.key.sample, 1) }) {
+            for ((tile, bitmap) in draws) {
                 val rect = photo.shownRect(tile)
                 target.set(left + rect.left * fit, top + rect.top * fit, left + rect.right * fit, top + rect.bottom * fit)
                 canvas.nativeCanvas.drawBitmap(bitmap, null, target, TILE_PAINT)

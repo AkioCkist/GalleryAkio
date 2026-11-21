@@ -1,6 +1,8 @@
 package com.example.galleryakio
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import androidx.compose.runtime.Composer
 import androidx.compose.runtime.tooling.ComposeStackTraceMode
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,15 @@ import com.example.galleryakio.data.search.MediaIndexer
 
 /** Thumbnails decoded at once; see newImageLoader. */
 private const val THUMBNAIL_DECODERS = 3
+
+/** Upper bound for decoded images kept in memory. */
+private const val MEMORY_CACHE_MAX_BYTES = 80L * 1024 * 1024
+
+/** 25 % of the normal (not large) heap, at most [MEMORY_CACHE_MAX_BYTES]. */
+private fun memoryCacheBytes(context: Context): Long {
+    val memoryClassMb = context.getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+    return minOf(memoryClassMb * 1024L * 1024 / 4, MEMORY_CACHE_MAX_BYTES)
+}
 
 class GalleryApplication : Application(), SingletonImageLoader.Factory {
     lateinit var mediaRepository: MediaRepository
@@ -60,9 +71,11 @@ class GalleryApplication : Application(), SingletonImageLoader.Factory {
                 add(ClassicImageDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
             }
-            // A gallery is almost all images: give the memory cache more room than the 20 %
-            // default so scrolling back and returning from the viewer hits memory, not disk.
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.3).build() }
+            // Coil's percentage is of largeMemoryClass under largeHeap (512 MB here), so 30 %
+            // meant ~150 MB of bitmaps: the phone then killed the app soon after it left the
+            // screen. ~80 MB still holds a few screens of thumbnails each way; the rest come
+            // back from disk in 10-30 ms.
+            .memoryCache { MemoryCache.Builder().maxSizeBytes(memoryCacheBytes(context)).build() }
             .crossfade(150)
             // Thumbnails are decoded inside the fetcher (MediaStore's loadThumbnail). Left to the
             // default pool, a fling started one decode per core and starved the UI and render

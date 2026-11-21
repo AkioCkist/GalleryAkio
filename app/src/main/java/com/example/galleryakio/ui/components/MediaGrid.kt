@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
@@ -23,6 +24,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.pointer.util.VelocityTracker1D
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -322,23 +324,52 @@ private fun Modifier.pinchGesture(
 ): Modifier =
     if (!enabled) this else pointerInput(Unit) {
         awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val slop = viewConfiguration.touchSlop
+            val spanSlop = slop * PINCH_SPAN_SLOP
             var scale = 1f
             var range = 0f..Float.MAX_VALUE
             var centroid = Offset.Zero
             var pinching = false
+            // The first finger moved past slop before a second one landed: this is a scroll,
+            // and a stray second contact (palm, other side of the thumb) must not turn it into a pinch.
+            var scrolling = false
+            // Span when the current set of fingers went down; the pinch only starts once the
+            // fingers spread or close by more than spanSlop. Two contacts of one hand moving
+            // together keep their span, so they just scroll.
+            var startSpan = -1f
+            var fingers = 0
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.count { it.pressed } > 1) {
+                val pressed = event.changes.count { it.pressed }
+                if (!pinching && !scrolling && pressed == 1) {
+                    val first = event.changes.firstOrNull { it.id == down.id && it.pressed }
+                    if (first != null && (first.position - down.position).getDistance() > slop) scrolling = true
+                }
+                if (pressed > 1 && !scrolling) {
                     centroid = event.calculateCentroid(useCurrent = true)
                     if (!pinching) {
-                        onStart(centroid)
-                        range = scaleRange()
+                        val span = event.calculateCentroidSize(useCurrent = true)
+                        if (pressed != fingers || startSpan <= 0f) {
+                            startSpan = span
+                            fingers = pressed
+                        }
+                        if (abs(span - startSpan) > spanSlop) {
+                            onStart(centroid)
+                            range = scaleRange()
+                            pinching = true
+                            // Scale counts from here, so the slop doesn't show up as a jump.
+                            scale = 1f.coerceIn(range)
+                        }
+                    } else {
+                        scale = (scale * event.calculateZoom()).coerceIn(range)
                     }
-                    pinching = true
-                    scale = (scale * event.calculateZoom()).coerceIn(range)
-                    onZoom(scale, centroid, event.changes.first().uptimeMillis)
-                    event.changes.forEach { it.consume() }
+                    if (pinching) {
+                        onZoom(scale, centroid, event.changes.first().uptimeMillis)
+                        event.changes.forEach { it.consume() }
+                    }
+                } else if (!pinching) {
+                    fingers = pressed
                 }
             } while (event.changes.any { it.pressed })
             if (pinching) onEnd(scale, centroid)
@@ -380,12 +411,48 @@ private val entryCache = RecentCache<EntryKey, List<Entry>>(capacity = MAX_COLUM
 private const val DAY_MS = 24L * 60 * 60 * 1000
 const val MIN_COLUMNS = 1
 const val MAX_COLUMNS = 6
+/**
+ * How far (in touch slops) the fingers' average distance from their centre must change before
+ * two touches count as a pinch: about 24dp of spread between two fingers.
+ */
+private const val PINCH_SPAN_SLOP = 1.5f
 /** The fast scroller only shows on lists at least this many screens long. */
 private const val FAST_SCROLL_MIN_SCREENS = 4
 
 /** First item to show for a fast-scroll fraction: the inverse of scrollFraction(). */
 private fun fractionToIndex(f: Float, total: Int, visible: Int) =
     (f * (total - visible).coerceAtLeast(0)).roundToInt().coerceIn(0, (total - 1).coerceAtLeast(0))
+
+/**
+ * Brings the photo the viewer is on ([TileBounds.viewerId]) on screen, centred, unless at least
+ * half of it already shows. [indexOf] maps a media id to its lazy item index (-1 if not here);
+ * [bounds] gives a laid-out item's top and bottom in the viewport, null when it isn't laid out.
+ */
+private suspend fun followViewer(
+    indexOf: (Long) -> Int,
+    hasLayout: () -> Boolean,
+    bounds: (Int) -> IntRange?,
+    /** Bottom of the area not covered by the content padding (the top is 0). */
+    areaBottom: () -> Int,
+    scrollToItem: suspend (Int) -> Unit,
+    scrollBy: suspend (Float) -> Unit,
+) {
+    snapshotFlow { TileBounds.viewerId }.collect { id ->
+        if (id == TileBounds.NO_ID) return@collect
+        val index = indexOf(id)
+        if (index < 0) return@collect
+        // Back from the viewer the grid has just been recomposed: wait for its first layout.
+        snapshotFlow { hasLayout() }.first { it }
+        val bottom = areaBottom()
+        bounds(index)?.let { r ->
+            val shown = minOf(r.last, bottom) - maxOf(r.first, 0)
+            if (shown * 2 >= r.last - r.first) return@collect
+        }
+        scrollToItem(index)
+        val r = bounds(index) ?: return@collect
+        scrollBy(-((bottom - (r.last - r.first)) / 2f - r.first))
+    }
+}
 
 /** The grid's usual padding, starting [top] down (e.g. below a floating glass header). */
 fun gridPadding(top: Dp) = PaddingValues(start = 8.dp, end = 8.dp, top = top, bottom = 100.dp)
@@ -607,6 +674,29 @@ fun MediaGrid(
             staggeredState.scrollToItem(index)
             staggeredState.scrollBy(-(y - topPaddingPx))
         }
+        val latestGroups by rememberUpdatedState(groups)
+        LaunchedEffect(staggeredState) {
+            followViewer(
+                indexOf = { id ->
+                    var index = 0
+                    var found = -1
+                    for (g in latestGroups) {
+                        if (g.label.isNotEmpty()) index++
+                        val i = g.items.indexOfFirst { it.id == id }
+                        if (i >= 0) { found = index + i; break }
+                        index += g.items.size
+                    }
+                    found
+                },
+                hasLayout = { staggeredState.layoutInfo.visibleItemsInfo.isNotEmpty() },
+                bounds = { index ->
+                    staggeredState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.let { it.offset.y..(it.offset.y + it.size.height) }
+                },
+                areaBottom = { staggeredState.layoutInfo.let { it.viewportEndOffset - it.afterContentPadding } },
+                scrollToItem = { staggeredState.scrollToItem(it) },
+                scrollBy = { staggeredState.scrollBy(it) },
+            )
+        }
         // Date of every lazy item (headers and tiles), for the fast scroller's bubble.
         val itemLabels = remember(groups) {
             buildList { groups.forEach { g -> if (g.label.isNotEmpty()) add(g.label); repeat(g.items.size) { add(g.label) } } }
@@ -736,6 +826,27 @@ fun MediaGrid(
                 listState.scrollBy(offset - y)
             }
             anchor = null
+        }
+        val latestEntries by rememberUpdatedState(entries)
+        LaunchedEffect(listState) {
+            followViewer(
+                indexOf = { id ->
+                    latestEntries.indexOfFirst { e ->
+                        when (e) {
+                            is Entry.TileRow -> e.items.any { it.id == id }
+                            is Entry.ListRow -> e.item.id == id
+                            is Entry.Header -> false
+                        }
+                    }
+                },
+                hasLayout = { listState.layoutInfo.visibleItemsInfo.isNotEmpty() },
+                bounds = { index ->
+                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.let { it.offset..(it.offset + it.size) }
+                },
+                areaBottom = { listState.layoutInfo.let { it.viewportEndOffset - it.afterContentPadding } },
+                scrollToItem = { listState.scrollToItem(it) },
+                scrollBy = { listState.scrollBy(it) },
+            )
         }
         BackdropSource(scrollerGlass, enabled = { scrollerShown }, modifier = Modifier.fillMaxSize()) {
         LazyColumn(

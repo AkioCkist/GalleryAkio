@@ -24,12 +24,19 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Gallery"
         android:requestLegacyExternalStorage="true">
 
         <!-- Lets `simpleperf` profile release builds over adb; changes nothing for users. -->
         <profileable android:shell="true" />
+
+        <!-- Asks Play services to fetch the search models when installed from the Play Store;
+             otherwise MediaIndexer requests them before its first pass. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ica,face,ocr" />
 
         <activity
             android:name=".MainActivity"
