@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewTreeObserver
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -78,6 +81,12 @@ class MainActivity : ComponentActivity() {
         if (hasMediaAccess(this)) viewModel.start()
         // Only on a fresh start: after rotation or process death the nav state already has it.
         if (savedInstanceState == null) openFromIntent(intent)
+        // Keep the launch splash up until the library is read (at most HOLD_SPLASH_MS), so the
+        // app opens straight onto the grid instead of flashing "Loading..." and empty tiles first.
+        // A photo opened from another app doesn't need the library, so it isn't held.
+        if (hasMediaAccess(this) && intent?.action != Intent.ACTION_VIEW) holdFirstDraw {
+            !viewModel.library.value.isLoading
+        }
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             GalleryTheme(theme = settings.theme, darkMode = settings.darkMode) {
@@ -89,12 +98,14 @@ class MainActivity : ComponentActivity() {
                     window.decorView.setBackgroundColor(background.toArgb())
                     onDispose { }
                 }
-                val gridLayout = remember(settings.gridStyle, settings.gridSpacing, settings.showDateHeaders, settings.showVideoDuration) {
+                val groupByAdded = settings.sortOption == com.example.galleryakio.data.SortOption.DATE_ADDED
+                val gridLayout = remember(settings.gridStyle, settings.gridSpacing, settings.showDateHeaders, settings.showVideoDuration, groupByAdded) {
                     GridLayout(
                         style = settings.gridStyle,
                         spacing = settings.gridSpacing.resolve(settings.gridStyle),
                         showDateHeaders = settings.showDateHeaders,
                         showVideoDuration = settings.showVideoDuration,
+                        groupByAdded = groupByAdded,
                         onColumnsChange = viewModel.settingsRepo::setGridColumns,
                     )
                 }
@@ -108,6 +119,21 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private const val HOLD_SPLASH_MS = 700L
+
+/** Skips drawing (so the system splash stays) until [ready] or [HOLD_SPLASH_MS] has passed. */
+private fun ComponentActivity.holdFirstDraw(ready: () -> Boolean) {
+    val content = findViewById<View>(android.R.id.content)
+    val since = SystemClock.uptimeMillis()
+    content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+            val go = ready() || SystemClock.uptimeMillis() - since > HOLD_SPLASH_MS
+            if (go) content.viewTreeObserver.removeOnPreDrawListener(this)
+            return go
+        }
+    })
 }
 
 private fun ComponentActivity.externalItem(uri: Uri, type: String?): MediaItem {

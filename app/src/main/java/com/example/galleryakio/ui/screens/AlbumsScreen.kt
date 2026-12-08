@@ -1,5 +1,8 @@
 package com.example.galleryakio.ui.screens
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.galleryakio.ui.navigateFrom
+import com.example.galleryakio.ui.popFrom
 import com.example.galleryakio.ui.components.GlassScaffold
 import com.example.galleryakio.ui.components.GlassCircleButton
 import com.example.galleryakio.ui.components.GlassMenu
@@ -76,7 +79,7 @@ import com.example.galleryakio.ui.components.SelectionState
 import com.example.galleryakio.ui.components.rememberCellSizePx
 import com.example.galleryakio.ui.theme.CqMono
 import com.example.galleryakio.ui.theme.LocalCustomColors
-import com.example.galleryakio.data.search.normalizeForSearch
+import com.example.galleryakio.data.normalizeForSearch
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -94,6 +97,8 @@ import androidx.compose.runtime.Stable
 
 @Composable
 fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController, search: AlbumSearchState) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
 
     val headerPad = LocalHeaderPadding.current
@@ -135,7 +140,7 @@ fun AlbumsScreen(viewModel: GalleryViewModel, navController: NavController, sear
                     row.forEach { album ->
                         AlbumCard(
                             album = album,
-                            onClick = { navController.navigate(Routes.album(album.relativePath)) },
+                            onClick = { navController.navigateFrom(here, Routes.album(album.relativePath)) },
                             onLongClick = { viewModel.settingsRepo.togglePinned(album.relativePath) },
                             modifier = Modifier.weight(1f),
                         )
@@ -229,6 +234,8 @@ private fun AlbumCard(album: Album, onClick: () -> Unit, onLongClick: () -> Unit
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavController, relativePath: String) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val album = library.albums.firstOrNull { it.relativePath == relativePath }
@@ -241,7 +248,7 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavController,
     GlassScaffold(
         title = (album?.name ?: "Album").uppercase(),
         subtitle = "${items.size} items",
-        onBack = { navController.popBackStack() },
+        onBack = { navController.popFrom(here) },
         actions = { backdrop ->
             Box {
                 GlassCircleButton(backdrop, glassIsDark(), Icons.Filled.MoreVert, "More options", onClick = { menu = true }, size = GLASS_HEADER_SIZE)
@@ -273,7 +280,7 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavController,
                     showDateHeaders = settings.albumShowDates,
                     dateFormat = settings.dateFormat,
                     selection = selection,
-                    onOpen = { navController.navigate(Routes.photo(it.id, MediaSource.Album(relativePath))) },
+                    onOpen = { navController.navigateFrom(here, Routes.photo(it.id, MediaSource.Album(relativePath))) },
                     modifier = Modifier.fillMaxSize(),
                     favoriteIds = settings.favoriteIds,
                     darkMode = settings.darkMode,
@@ -288,12 +295,14 @@ fun AlbumDetailScreen(viewModel: GalleryViewModel, navController: NavController,
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FavoritesScreen(viewModel: GalleryViewModel, navController: NavController) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val items = remember(library.all, settings.favoriteIds) { viewModel.favorites() }
     val selection = remember { SelectionState() }
 
-    GlassScaffold(title = "FAVORITES", onBack = { navController.popBackStack() }) { padding ->
+    GlassScaffold(title = "FAVORITES", onBack = { navController.popFrom(here) }) { padding ->
         Box(Modifier.fillMaxSize()) {
             if (items.isEmpty()) {
                 CenteredMessage("No favorites yet", "Tap the heart while viewing a photo.")
@@ -304,7 +313,7 @@ fun FavoritesScreen(viewModel: GalleryViewModel, navController: NavController) {
                     showDateHeaders = false,
                     dateFormat = settings.dateFormat,
                     selection = selection,
-                    onOpen = { navController.navigate(Routes.photo(it.id, MediaSource.Favorites)) },
+                    onOpen = { navController.navigateFrom(here, Routes.photo(it.id, MediaSource.Favorites)) },
                     modifier = Modifier.fillMaxSize(),
                     favoriteIds = settings.favoriteIds,
                     darkMode = settings.darkMode,

@@ -26,7 +26,6 @@ import com.example.galleryakio.data.MediaRepository
 import com.example.galleryakio.data.SettingsRepository
 import com.example.galleryakio.data.ThumbnailFetcher
 import coil3.memory.MemoryCache
-import com.example.galleryakio.data.search.MediaIndexer
 
 /** Thumbnails decoded at once; see newImageLoader. */
 private const val THUMBNAIL_DECODERS = 3
@@ -45,8 +44,6 @@ class GalleryApplication : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var settingsRepository: SettingsRepository
         private set
-    /** Created on first use: ML Kit clients load their models at construction. */
-    val mediaIndexer: MediaIndexer by lazy { MediaIndexer(this) }
 
     override fun onCreate() {
         super.onCreate()
@@ -55,6 +52,8 @@ class GalleryApplication : Application(), SingletonImageLoader.Factory {
         if (!BuildConfig.DEBUG) Composer.setDiagnosticStackTraceMode(ComposeStackTraceMode.None)
         mediaRepository = MediaRepository(this)
         settingsRepository = SettingsRepository(this)
+        // On-device AI search was removed: drop the index it left behind (no-op once gone).
+        deleteDatabase("search_index.db")
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

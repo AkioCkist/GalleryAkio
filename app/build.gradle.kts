@@ -82,13 +82,6 @@ dependencies {
     implementation(libs.nextlib.media3ext)
     // VLC, for the files ExoPlayer can't open at all (WMV, RealMedia, Blu-ray M2TS...).
     implementation(libs.libvlc)
-    // On-device search: labels, faces and text. Models come through Google Play services
-    // (downloaded once, shared with other apps) instead of ~38 MB bundled in the APK.
-    implementation(libs.mlkit.image.labeling)
-    implementation(libs.mlkit.face.detection)
-    implementation(libs.mlkit.text.recognition)
-    implementation(libs.play.services.base)
-    implementation(libs.kotlinx.coroutines.play.services)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
     androidTestImplementation(platform(libs.compose.bom))

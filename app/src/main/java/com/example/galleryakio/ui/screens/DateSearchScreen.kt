@@ -1,5 +1,8 @@
 package com.example.galleryakio.ui.screens
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.galleryakio.ui.navigateFrom
+import com.example.galleryakio.ui.popFrom
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -179,6 +182,8 @@ private const val TAB_DAY = 2
 /** Search tab → "BY DATE": photos and videos filtered by day, month, year or any mix of them. */
 @Composable
 fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var day by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -223,7 +228,7 @@ fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) 
             filter.isEmpty -> "ANY TIME"
             else -> "${filter.describe()} · ${items.size}"
         },
-        onBack = { navController.popBackStack() },
+        onBack = { navController.popFrom(here) },
         overlay = { backdrop ->
             if (!selection.active) {
                 DatePanel(
@@ -274,7 +279,7 @@ fun DateSearchScreen(viewModel: GalleryViewModel, navController: NavController) 
                     selection = selection,
                     onOpen = {
                         viewModel.customList = items
-                        navController.navigate(Routes.photo(it.id, MediaSource.Custom))
+                        navController.navigateFrom(here, Routes.photo(it.id, MediaSource.Custom))
                     },
                     favoriteIds = settings.favoriteIds,
                     darkMode = settings.darkMode,

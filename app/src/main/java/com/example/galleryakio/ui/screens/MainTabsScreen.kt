@@ -1,5 +1,7 @@
 package com.example.galleryakio.ui.screens
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.galleryakio.ui.navigateFrom
 import com.example.galleryakio.ui.components.GlassMenu
 import com.example.galleryakio.ui.components.GlassMenuItem
 import androidx.compose.foundation.background
@@ -320,6 +322,8 @@ private fun AlbumSortButton(viewModel: GalleryViewModel, backdrop: Backdrop, dar
 
 @Composable
 private fun ThreeDotMenu(viewModel: GalleryViewModel, navController: NavController, tab: Int, backdrop: Backdrop, darkMode: Boolean) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     var expanded by remember { mutableStateOf(false) }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     Box {
@@ -339,9 +343,9 @@ private fun ThreeDotMenu(viewModel: GalleryViewModel, navController: NavControll
             if (tab == TAB_ALBUMS && settings.pinnedAlbums.isNotEmpty()) {
                 MenuEntry(R.drawable.pinfill, "CLEAR PINS") { viewModel.settingsRepo.clearPinned(); expanded = false }
             }
-            MenuEntry(R.drawable.fav123, "FAVORITES") { expanded = false; navController.navigate(Routes.FAVORITES) }
-            MenuEntry(R.drawable.del123, "TRASH") { expanded = false; navController.navigate(Routes.TRASH) }
-            MenuEntry(R.drawable.setting17, "SETTINGS") { expanded = false; navController.navigate(Routes.SETTINGS) }
+            MenuEntry(R.drawable.fav123, "FAVORITES") { expanded = false; navController.navigateFrom(here, Routes.FAVORITES) }
+            MenuEntry(R.drawable.del123, "TRASH") { expanded = false; navController.navigateFrom(here, Routes.TRASH) }
+            MenuEntry(R.drawable.setting17, "SETTINGS") { expanded = false; navController.navigateFrom(here, Routes.SETTINGS) }
         }
     }
 }

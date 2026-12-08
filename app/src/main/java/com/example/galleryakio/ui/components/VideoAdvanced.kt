@@ -78,6 +78,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
@@ -151,11 +153,23 @@ private class OffsetAudioSink(sink: AudioSink, private val offset: AudioSyncOffs
  * like VLC. A clip the phone can play never reaches the FFmpeg code.
  */
 @OptIn(UnstableApi::class)
-fun movieRenderers(context: Context, offset: AudioSyncOffset): RenderersFactory =
+fun movieRenderers(context: Context, offset: AudioSyncOffset, softwareOnly: Boolean = false): RenderersFactory =
     object : NextRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParameters: Boolean): AudioSink? =
             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParameters)?.let { OffsetAudioSink(it, offset) }
     }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        // A decoder that fails to start hands over to the next one in the list.
+        .setEnableDecoderFallback(true)
+        .apply { if (softwareOnly) setMediaCodecSelector(SOFTWARE_CODECS) }
+
+/**
+ * The phone's software decoders only, for a file its hardware decoder chokes on. With none for
+ * the format, the FFmpeg renderer takes it instead.
+ */
+@OptIn(UnstableApi::class)
+private val SOFTWARE_CODECS = MediaCodecSelector { mimeType, secure, tunneling ->
+    MediaCodecUtil.getDecoderInfos(mimeType, secure, tunneling).filter { it.softwareOnly }
+}
 
 /** One row of the panel's track lists; [id] means something only to the engine that made it. */
 class EngineTrack(val id: Any, val title: String, val details: String, val selected: Boolean, val supported: Boolean = true)

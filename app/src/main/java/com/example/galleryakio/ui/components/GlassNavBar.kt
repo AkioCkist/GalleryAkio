@@ -20,7 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -70,6 +73,26 @@ fun BackdropSource(
 ) {
     Box(modifier.then(if (enabled()) Modifier.layerBackdrop(backdrop) else Modifier), content = content)
 }
+
+/**
+ * Keeps a glass control's finished picture (blur, lens, shadow and content) in its own
+ * texture, redrawn only when the control or what it bends changes. Without it Skia runs every
+ * control's blur and lens again on each frame of the screen, whatever changed: over a playing
+ * video with the controls up that was 5-9 ms of every frame, more than a 120 Hz frame has.
+ * Only where the backdrop holds still (the viewer, whose video glass bends a still copy):
+ * over a scrolling grid it would be one more pass per frame.
+ *
+ * The layer reaches [room] past the control on every side, so the glass's soft shadow
+ * (24 dp, 6 dp down) isn't clipped; the control's own size and place are unchanged.
+ */
+fun Modifier.glassCache(room: Dp = 32.dp): Modifier = this
+    .layout { measurable, constraints ->
+        val r = room.roundToPx()
+        val placeable = measurable.measure(constraints.offset(horizontal = 2 * r, vertical = 2 * r))
+        layout(placeable.width - 2 * r, placeable.height - 2 * r) { placeable.place(-r, -r) }
+    }
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .padding(room)
 
 /** Liquid glass surface: the content behind is blurred, saturated and bent at the edges. */
 fun Modifier.liquidGlass(

@@ -25,6 +25,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.Collator
 
+/** A section of a system trace (`atrace -a <package>`) on the calling thread; free when not tracing. */
+internal inline fun <T> traced(name: String, block: () -> T): T {
+    android.os.Trace.beginSection(name)
+    try {
+        return block()
+    } finally {
+        android.os.Trace.endSection()
+    }
+}
+
 /** Reads photos and videos from MediaStore. All functions are main-safe. */
 class MediaRepository(context: Context) {
     private val resolver: ContentResolver = context.applicationContext.contentResolver
@@ -48,8 +58,8 @@ class MediaRepository(context: Context) {
      */
     suspend fun loadAll(trashed: Boolean = false): List<MediaItem> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val photos = async { query(MediaType.PHOTO, trashed) }
-            val videos = async { query(MediaType.VIDEO, trashed) }
+            val photos = async { traced("MediaStore photos") { query(MediaType.PHOTO, trashed) } }
+            val videos = async { traced("MediaStore videos") { query(MediaType.VIDEO, trashed) } }
             photos.await() + videos.await()
         }
     }

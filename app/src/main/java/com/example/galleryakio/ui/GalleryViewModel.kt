@@ -11,6 +11,7 @@ import com.example.galleryakio.GalleryApplication
 import com.example.galleryakio.data.Album
 import com.example.galleryakio.data.GallerySettings
 import com.example.galleryakio.data.MediaItem
+import com.example.galleryakio.data.traced
 import com.example.galleryakio.data.SortOption
 import com.example.galleryakio.data.SortOrder
 import com.example.galleryakio.data.FolderSortBy
@@ -98,8 +99,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         LibraryState(
             isLoading = false,
             all = items,
-            visible = sort(filtered, o.sortOption, o.sortOrder, seed),
-            albums = media.buildAlbums(items, o.pinned, o.albumsSortBy, o.albumsSortReversed),
+            visible = traced("library sort") { sort(filtered, o.sortOption, o.sortOrder, seed) },
+            albums = traced("library albums") { media.buildAlbums(items, o.pinned, o.albumsSortBy, o.albumsSortReversed) },
         )
     }
         // Sorting ~10k items must never run on the main thread.
@@ -127,9 +128,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun item(id: Long): MediaItem? = library.value.all.firstOrNull { it.id == id }
 
-    fun albumItems(relativePath: String, order: SortOrder): List<MediaItem> =
-        library.value.all.filter { it.relativePath == relativePath }
-            .let { list -> if (order == SortOrder.ASCENDING) list.sortedBy { it.dateTaken } else list.sortedByDescending { it.dateTaken } }
+    fun albumItems(relativePath: String, order: SortOrder): List<MediaItem> {
+        val byAdded = settings.value.sortOption == SortOption.DATE_ADDED
+        return library.value.all.filter { it.relativePath == relativePath }
+            .let { list -> if (order == SortOrder.ASCENDING) list.sortedBy { it.sortDate(byAdded) } else list.sortedByDescending { it.sortDate(byAdded) } }
+    }
 
     fun favorites(): List<MediaItem> {
         val ids = settings.value.favoriteIds
@@ -185,10 +188,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      * (newest or oldest first), and [option] only reorders items inside each day. The date is
      * [MediaItem.dateTaken] everywhere (sorting, day headers, date search), not DATE_ADDED:
      * a photo copied to the phone in 2023 but taken in 2021 belongs to 2021.
+     * The exception is [SortOption.DATE_ADDED], which uses the date the file arrived on the
+     * phone for both, so a fresh Lightroom export (which keeps the original capture date) is on top.
      */
     private fun sort(items: List<MediaItem>, option: SortOption, order: SortOrder, seed: Long): List<MediaItem> {
-        val byDate = if (order == SortOrder.ASCENDING) items.sortedBy { it.dateTaken } else items.sortedByDescending { it.dateTaken }
-        if (option == SortOption.DEFAULT) return byDate
+        val byAdded = option == SortOption.DATE_ADDED
+        val byDate = if (order == SortOrder.ASCENDING) items.sortedBy { it.sortDate(byAdded) } else items.sortedByDescending { it.sortDate(byAdded) }
+        if (option == SortOption.DEFAULT || byAdded) return byDate
         val random = Random(seed)
         val tz = java.util.TimeZone.getDefault()
         val dayKey = { item: MediaItem -> Math.floorDiv(item.dateTaken + tz.getOffset(item.dateTaken), DAY_MS) }
@@ -198,7 +204,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 SortOption.SIZE -> day.sortedByDescending { it.size }
                 SortOption.DATE_MODIFIED -> day.sortedByDescending { it.dateModified }
                 SortOption.RANDOM -> day.shuffled(random)
-                SortOption.DEFAULT -> day
+                SortOption.DEFAULT, SortOption.DATE_ADDED -> day
             }
         }
     }

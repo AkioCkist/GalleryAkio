@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -35,10 +36,11 @@ object TileBounds {
     private val nodes = HashMap<Long, MutableList<TileBoundsNode>>()
 
     /**
-     * Media id whose tile is hidden while the viewer's photo flies out of or back into it,
-     * so the photo never shows twice. Read only in the tiles' layer blocks (draw phase).
+     * Media ids whose tiles are hidden while a viewer's photo flies out of or back into them,
+     * so the photo never shows twice. A set: a photo can be opened while the last one is still
+     * flying back. Read only in the tiles' layer blocks (draw phase).
      */
-    var hiddenId by mutableLongStateOf(NO_ID)
+    val hiddenIds: MutableSet<Long> = mutableStateSetOf()
 
     /**
      * Media id the viewer is on, once paged away from the photo it opened with (else [NO_ID]).

@@ -25,6 +25,9 @@ import com.example.galleryakio.editor.EditorScreen
 import com.example.galleryakio.ui.components.LocalGlassDark
 import com.example.galleryakio.ui.components.liquidGlass
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.LifecycleOwner
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -93,6 +96,24 @@ object Routes {
 private const val NAV_MS = 220
 private const val KEY_FROM_EDITOR = "from_editor"
 
+/**
+ * Navigates from the screen [from] (its back stack entry, LocalLifecycleOwner inside it) only
+ * while it is the one on top. Nothing waits for a motion to finish: a tap on a photo while the
+ * viewer is still closing opens it at once. What this stops is a double tap opening two viewers.
+ */
+fun NavController.navigateFrom(from: LifecycleOwner, route: String) {
+    if (currentBackStackEntry === from) navigate(route)
+}
+
+/**
+ * Leaves the screen [from] if it is still the one on top. Back can be pressed again while the
+ * screen is sliding away: popping blindly then also popped the screen under it, or the start
+ * screen, which left a blank window.
+ */
+fun NavController.popFrom(from: LifecycleOwner) {
+    if (currentBackStackEntry === from) popBackStack()
+}
+
 @Composable
 fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController = rememberNavController()) {
     val activity = LocalActivity.current
@@ -105,9 +126,12 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
         // Opened from another app, the viewer is all there is: back returns to that app.
         navController.navigate(route) { popUpTo(navController.graph.id) { inclusive = true } }
     }
-    // Leaving the viewer with nothing under it (opened from another app) closes this app.
-    val leaveViewer: () -> Unit = {
-        if (navController.previousBackStackEntry == null) activity?.finish() else navController.popBackStack()
+    // Leaving the viewer with nothing under it (opened from another app) closes this app. Only
+    // from the viewer on top: a second back while it is closing must not also leave the grid.
+    val leaveViewer: (NavBackStackEntry) -> Unit = { entry ->
+        if (navController.currentBackStackEntry === entry) {
+            if (navController.previousBackStackEntry == null) activity?.finish() else navController.popBackStack()
+        }
     }
     NavHost(
         navController = navController,
@@ -122,11 +146,11 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
         composable(Routes.MAIN) {
             MainTabsScreen(viewModel, navController)
         }
-        composable(Routes.SETTINGS) {
-            SettingsScreen(viewModel, onBack = navController::popBackStack)
+        composable(Routes.SETTINGS) { entry ->
+            SettingsScreen(viewModel, onBack = { navController.popFrom(entry) })
         }
-        composable(Routes.TRASH) {
-            TrashScreen(viewModel, onBack = navController::popBackStack)
+        composable(Routes.TRASH) { entry ->
+            TrashScreen(viewModel, onBack = { navController.popFrom(entry) })
         }
         composable(Routes.FAVORITES) {
             FavoritesScreen(viewModel, navController)
@@ -161,10 +185,12 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
                     viewModel = viewModel,
                     initialId = entry.arguments?.getLong("id") ?: 0L,
                     source = MediaSource.decode(entry.arguments?.getString("source") ?: "all"),
-                    onBack = leaveViewer,
+                    onBack = { leaveViewer(entry) },
                     onEdit = { item ->
-                        entry.savedStateHandle[KEY_FROM_EDITOR] = true
-                        navController.navigate(Routes.editor(item.id))
+                        if (navController.currentBackStackEntry === entry) {
+                            entry.savedStateHandle[KEY_FROM_EDITOR] = true
+                            navController.navigate(Routes.editor(item.id))
+                        }
                     },
                     transition = if (fromEditor || currentRoute == Routes.EDITOR) null else transition,
                 )
@@ -177,17 +203,17 @@ fun GalleryNavHost(viewModel: GalleryViewModel, navController: NavHostController
             // Kept once found: saving adds to the library, which must not restart the editor.
             val item = remember(id) { library.all.firstOrNull { it.id == id } }
             if (item == null) {
-                LaunchedEffect(Unit) { navController.popBackStack() }
+                LaunchedEffect(Unit) { navController.popFrom(entry) }
             } else {
                 EditorScreen(
                     uri = item.uri,
                     displayName = item.displayName,
                     isVideo = item.isVideo,
                     glass = { backdrop, shape -> liquidGlass(backdrop, darkMode = true, lensHeight = 6.dp, lensAmount = 12.dp, shape = shape) },
-                    onClose = navController::popBackStack,
+                    onClose = { navController.popFrom(entry) },
                     onSaved = {
                         Toast.makeText(context, if (item.isVideo) "Saved to Movies/Gallery" else "Saved to Pictures/Gallery", Toast.LENGTH_SHORT).show()
-                        navController.popBackStack()
+                        navController.popFrom(entry)
                     },
                 )
             }

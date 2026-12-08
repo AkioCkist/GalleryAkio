@@ -80,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -173,8 +174,14 @@ private const val PREVIEW_START_DELAY_MS = 1_000L
 private const val FILMSTRIP_DELAY_MS = 500L
 /** After a scrub, how long a preview may wait for the exact picture to replace it. */
 private const val PREVIEW_HOLD_MS = 1_500L
-/** How often the glass catches up with a moving picture: each time costs one slower frame. */
+/** While scrubbing, how often the glass catches up with the picture: each time costs one slower frame. */
 private const val GLASS_REFRESH_MS = 1_000L
+/** Playing, the strip may move this long before the newest picture is due: the renderer releases ahead. */
+private const val STRIP_DUE_SLACK_NS = 60_000_000L
+/** Playing, the strip moves at least this often, even with no picture reported. */
+private const val STRIP_FALLBACK_NS = 100_000_000L
+/** How soon to look again for a picture for the glass when none has been copied yet. */
+private const val STILL_RETRY_MS = 100L
 private val FRAME_WIDTH = 56.dp
 private val STRIP_HEIGHT = 52.dp
 private val CONTROL_SIZE = 36.dp
@@ -316,6 +323,20 @@ private val UNPLAYABLE_ERRORS = setOf(
     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
 )
 
+/** The decoder broke rather than the file: worth another try with software decoders. */
+private val DECODER_ERRORS = setOf(
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+)
+
+/** Videos the hardware decoder failed on, this run: they open straight on software decoders. */
+private val softwareDecodeIds = mutableSetOf<Long>()
+
+/** A working decoder shows a picture well within this, once the data is in. */
+private const val FIRST_FRAME_PATIENCE_MS = 2_500L
+
 /** A video with no picture it can show, or with sound of which none can play. */
 private fun cantPlay(tracks: Tracks): Boolean {
     val picture = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
@@ -434,8 +455,13 @@ private fun ExoVideoPlayer(
     val scope = rememberCoroutineScope()
     val active by rememberUpdatedState(isCurrentPage)
     val advanced = remember(item.id) { ExoVideoEngine(context, item.id) }
-    val player = remember(item.id) {
-        ExoPlayer.Builder(context, movieRenderers(context, advanced.audioOffset))
+    // Some files make the phone's hardware decoder fail (a MediaTek one retried for ten seconds
+    // of black, then gave up). Such a video gets a new player with software decoders only.
+    var softwareDecode by remember(item.id) { mutableStateOf(item.id in softwareDecodeIds) }
+    // Where the replacement player picks up.
+    val resumeAt = remember(item.id) { longArrayOf(C.TIME_UNSET) }
+    val player = remember(item.id, softwareDecode) {
+        ExoPlayer.Builder(context, movieRenderers(context, advanced.audioOffset, softwareOnly = softwareDecode))
             // Playing on with the app away, it has to yield to calls and other players by itself,
             // stop when headphones come out, and keep the CPU awake with the screen off.
             .setAudioAttributes(VIDEO_AUDIO, isAudible)
@@ -451,7 +477,8 @@ private fun ExoVideoPlayer(
             )
             advanced.attach(this)
             repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            if (rememberPosition) seekTo(VideoPositions.get(context, item.id))
+            if (resumeAt[0] != C.TIME_UNSET) seekTo(resumeAt[0])
+            else if (rememberPosition) seekTo(VideoPositions.get(context, item.id))
             playWhenReady = isVisible
             prepare()
         }
@@ -471,11 +498,39 @@ private fun ExoVideoPlayer(
     var scrubbing by remember { mutableStateOf(false) }
     // Presentation time of the last picture handed to the screen, from the playback thread.
     val shownUs = remember(player) { AtomicLong(Long.MIN_VALUE) }
+    // When that picture is due on screen (System.nanoTime), so the strip can move in the same frame.
+    val shownAtNs = remember(player) { AtomicLong(Long.MIN_VALUE) }
     val previews = remember(player) { ScrubPreviews() }
     // The opening picture, standing in for the glass until the first preview is copied.
     var openingFrame by remember(player) { mutableStateOf<ImageBitmap?>(null) }
     // Drawn over the video mid-scrub while the decoder catches up.
     var preview by remember(player) { mutableStateOf<ImageBitmap?>(null) }
+
+    fun useSoftwareDecoders() {
+        if (softwareDecode) return
+        softwareDecodeIds += item.id
+        resumeAt[0] = player.currentPosition
+        firstFrame = false
+        softwareDecode = true
+    }
+    // The hardware decoder can sit on a file for ten seconds before it reports failing. A
+    // picture is out within a second whenever the decoder works, so not seeing one this long
+    // after the data is there counts as failing too.
+    LaunchedEffect(player, isCurrentPage, firstFrame, softwareDecode) {
+        if (!isCurrentPage || firstFrame || softwareDecode) return@LaunchedEffect
+        delay(FIRST_FRAME_PATIENCE_MS)
+        while (isActive && !firstFrame) {
+            val loaded = player.bufferedPosition - player.currentPosition >= 1_000 ||
+                (player.duration > 0 && player.bufferedPosition >= player.duration)
+            val waitingForPicture = player.playbackState == Player.STATE_BUFFERING &&
+                player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)
+            if (loaded && waitingForPicture) {
+                useSoftwareDecoders()
+                break
+            }
+            delay(500)
+        }
+    }
 
     // Our own handle on the TextureView's buffer queue, for PixelCopy: ExoPlayer keeps its Surface.
     val copySource = remember(player) { PreviewCopySource() }
@@ -504,6 +559,7 @@ private fun ExoVideoPlayer(
         var firstReleaseNs = 0L
         val frames = VideoFrameMetadataListener { presentationTimeUs, releaseTimeNs, _, _ ->
             shownUs.set(presentationTimeUs)
+            shownAtNs.set(releaseTimeNs)
             val bucket = presentationTimeUs / 1000 / PREVIEW_STEP_MS
             if (firstReleaseNs == 0L) firstReleaseNs = releaseTimeNs
             val settled = (releaseTimeNs - firstReleaseNs) / 1_000_000 >= PREVIEW_START_DELAY_MS
@@ -557,6 +613,10 @@ private fun ExoVideoPlayer(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (advanced.recoverFrom(error)) return
+                if (!softwareDecode && error.errorCode in DECODER_ERRORS) {
+                    useSoftwareDecoders()
+                    return
+                }
                 if (error.errorCode in UNPLAYABLE_ERRORS) onUnplayable()
             }
         }
@@ -720,14 +780,34 @@ private fun ExoVideoPlayer(
     // times a second and visibly dropped video frames while the controls were up.
     LaunchedEffect(player, controlsVisible, scrubbing, isCurrentPage) {
         if (!isCurrentPage || !controlsVisible || scrubbing) return@LaunchedEffect
+        // Playing, the strip moves only with a new video picture, in the frame that draws it
+        // anyway. Moved every vsync it had the whole screen redrawn 60-120 times a second for
+        // a 25-30 fps video, each frame 6-10 ms on a 120 Hz screen: the video's own frames then
+        // came out late. It moves 1-2 dp per picture, which reads as a glide all the same.
+        //
+        // The renderer hands a picture over up to ~50 ms before it is due, so at 30-60 fps the
+        // newest one is always still ahead of the frame clock: waiting for it to come due left
+        // the strip standing still for the whole playback. Some decoders (FFmpeg) don't report
+        // pictures at all. Hence the slack, and the fallback when nothing has moved it for a while.
+        var moved = Long.MIN_VALUE
+        var movedAtNs = 0L
         while (isActive) {
-            val now = player.currentPosition
-            if (now / 1000 != position / 1000) position = now
-            if (duration > 0 && strip.maxValue > 0) {
-                val target = (strip.maxValue * now / duration).toInt()
-                if (target != strip.value) strip.scrollTo(target)
+            // The first frame at or after the newest picture's release: the one that draws it.
+            val frameNs = if (isPlaying) withFrameNanos { it } else Long.MAX_VALUE
+            val due = shownAtNs.get()
+            val fresh = due != moved && frameNs >= due - STRIP_DUE_SLACK_NS
+            val stale = frameNs - movedAtNs >= STRIP_FALLBACK_NS
+            if (!isPlaying || fresh || stale) {
+                moved = due
+                movedAtNs = if (isPlaying) frameNs else 0L
+                val now = player.currentPosition
+                if (now / 1000 != position / 1000) position = now
+                if (duration > 0 && strip.maxValue > 0) {
+                    val target = (strip.maxValue * now / duration).toInt()
+                    if (target != strip.value) strip.scrollTo(target)
+                }
             }
-            if (isPlaying) withFrameNanos {} else delay(250)
+            if (!isPlaying) delay(250)
         }
     }
     // Dragging the strip seeks to whatever frame sits under the playhead, exactly, on every
@@ -791,9 +871,18 @@ private fun ExoVideoPlayer(
             return@LaunchedEffect
         }
         if (!controlsVisible) return@LaunchedEffect
+        // Playing, one copy per showing of the controls: each new one re-blurs every glass
+        // control, a 20-30 ms frame, and refreshed every second that was a hitch every second.
+        // Under the blur a picture a few seconds old looks no different. Scrubbing still follows.
         while (isActive) {
-            (previews.near(player.currentPosition) ?: openingFrame)?.let { controlsHost.backdropStill = it }
-            delay(GLASS_REFRESH_MS)
+            // The grid's thumbnail is in memory from the first frame: the opening picture usually
+            // loses the race to the video's first frame (and is dropped with it), and the first
+            // preview copy waits a second. Until one came, the glass blurred the live pager, so
+            // every video frame re-blurred every control: 20-90 ms frames for the first 2 s.
+            val still = previews.near(player.currentPosition) ?: openingFrame ?: cachedThumbnail(context, item.id)
+            if (still != null) controlsHost.backdropStill = still
+            if (still != null && !scrubbing) break
+            delay(if (still == null) STILL_RETRY_MS else GLASS_REFRESH_MS)
         }
     }
     DisposableEffect(player, controlsHost, isCurrentPage) {
@@ -916,11 +1005,14 @@ private fun ExoVideoPlayer(
         },
     ) {
         Box(Modifier.videoFrame(advanced.frameMode, aspect)) {
-            AndroidView(
-                factory = { ctx -> TextureView(ctx).also { textureView[0] = it; player.setVideoTextureView(it) } },
-                onRelease = { player.clearVideoTextureView(it); textureView[0] = null },
-                modifier = Modifier.fillMaxSize(),
-            )
+            // Keyed on the player: a software-decoding replacement needs the view handed over too.
+            key(player) {
+                AndroidView(
+                    factory = { ctx -> TextureView(ctx).also { textureView[0] = it; player.setVideoTextureView(it) } },
+                    onRelease = { player.clearVideoTextureView(it); if (textureView[0] === it) textureView[0] = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             preview?.let { Image(it, null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize()) }
             // The still stays on top until the first frame is drawn, so opening a video never flashes black.
             if (!firstFrame) {
@@ -951,6 +1043,7 @@ internal fun CircleButton(
     Box(
         Modifier
             .size(CONTROL_SIZE)
+            .glassCache()
             .liquidGlass(backdrop, darkMode = true, lensHeight = 6.dp, lensAmount = 12.dp)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -977,6 +1070,7 @@ internal fun PlayPill(backdrop: Backdrop, enabled: Boolean, icon: ImageVector, p
     Row(
         Modifier
             .height(CONTROL_SIZE)
+            .glassCache()
             .liquidGlass(backdrop, darkMode = true, lensHeight = 6.dp, lensAmount = 12.dp)
             .clip(RoundedCornerShape(50))
             .clickable(enabled = enabled, onClick = onClick)

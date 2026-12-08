@@ -27,6 +27,9 @@ data class MediaItem(
     val isTrashed: Boolean = false,
 ) {
     val isVideo get() = type == MediaType.VIDEO
+
+    /** The date lists are ordered and grouped into days by: when it was added, or taken. */
+    fun sortDate(byAdded: Boolean): Long = if (byAdded) dateAdded else dateTaken
     val isGif get() = mimeType == "image/gif" || displayName.endsWith(".gif", ignoreCase = true)
     val isSvg get() = mimeType == "image/svg+xml" || displayName.endsWith(".svg", ignoreCase = true)
 }
@@ -60,6 +63,7 @@ enum class AlbumSortBy(val label: String, val forward: String, val backward: Str
 /** [value] is what the original app stored under the "sort_option" preference. */
 enum class SortOption(val label: String, val description: String, val value: String) {
     DEFAULT("Date Taken (Default)", "Sort by date taken, newest first", "date_taken"),
+    DATE_ADDED("Date Added", "Sort by when the file arrived on the phone, newest first (edited exports land on top)", "date_added"),
     NAME("Name", "Sort alphabetically by file name", "name"),
     SIZE("Size", "Sort by file size, largest first", "size"),
     DATE_MODIFIED("Date Modified", "Sort by last modified date", "date_modified"),

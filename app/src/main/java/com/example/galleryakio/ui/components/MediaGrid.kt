@@ -16,6 +16,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -117,6 +119,8 @@ data class GridLayout(
     val showDateHeaders: Boolean = true,
     val showVideoDuration: Boolean = true,
     val pinchToZoom: Boolean = true,
+    /** Day headers by [MediaItem.dateAdded] instead of dateTaken (the "Date Added" sort). */
+    val groupByAdded: Boolean = false,
     val onColumnsChange: (Int) -> Unit = {},
 )
 
@@ -151,7 +155,7 @@ private class DayGroup(val key: String, val label: String, val items: List<Media
  * swipes through. Gathering a day from all over the list made the next photo in the viewer
  * a different one from the next tile.
  */
-private fun groupByDay(items: List<MediaItem>, showDates: Boolean, format: DateFormatOption): List<DayGroup> {
+private fun groupByDay(items: List<MediaItem>, showDates: Boolean, format: DateFormatOption, byAdded: Boolean): List<DayGroup> {
     if (!showDates) return listOf(DayGroup("all", "", items))
     val formatter = SimpleDateFormat(format.pattern.replace(" HH:mm", ""), Locale.getDefault())
     // Local calendar day as a number: far cheaper than formatting a date string per item.
@@ -162,13 +166,13 @@ private fun groupByDay(items: List<MediaItem>, showDates: Boolean, format: DateF
     val seen = HashMap<Long, Int>()
     var start = 0
     while (start < items.size) {
-        val day = dayOf(items[start].dateTaken)
+        val day = dayOf(items[start].sortDate(byAdded))
         var end = start + 1
-        while (end < items.size && dayOf(items[end].dateTaken) == day) end++
+        while (end < items.size && dayOf(items[end].sortDate(byAdded)) == day) end++
         val label = when (day) {
             today -> "TODAY"
             today - 1 -> "YESTERDAY"
-            else -> formatter.format(Date(items[start].dateTaken))
+            else -> formatter.format(Date(items[start].sortDate(byAdded)))
         }
         // A day can come back later in an unsorted list; its key must stay unique.
         val n = seen.merge(day, 1, Int::plus)!!
@@ -401,7 +405,7 @@ private class RecentCache<K, V>(private val capacity: Int = 4) {
     }
 }
 
-private class GroupKey(val items: List<MediaItem>, val showDates: Boolean, val format: DateFormatOption)
+private class GroupKey(val items: List<MediaItem>, val showDates: Boolean, val format: DateFormatOption, val byAdded: Boolean)
 private data class EntryKey(val groups: List<DayGroup>, val style: GridStyle, val columns: Int, val widthDp: Float, val spacing: Int)
 
 private val groupCache = RecentCache<GroupKey, List<DayGroup>>()
@@ -484,9 +488,10 @@ fun MediaGrid(
         start = 0.dp, end = 0.dp,
         top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding(),
     ) else contentPadding
-    val groups = remember(items, showDates, dateFormat) {
-        groupCache.get({ it.items === items && it.showDates == showDates && it.format == dateFormat }) {
-            GroupKey(items, showDates, dateFormat) to groupByDay(items, showDates, dateFormat)
+    val byAdded = layout.groupByAdded
+    val groups = remember(items, showDates, dateFormat, byAdded) {
+        groupCache.get({ it.items === items && it.showDates == showDates && it.format == dateFormat && it.byAdded == byAdded }) {
+            GroupKey(items, showDates, dateFormat, byAdded) to groupByDay(items, showDates, dateFormat, byAdded)
         }
     }
     val onColumns by rememberUpdatedState(layout.onColumnsChange)
@@ -526,7 +531,14 @@ fun MediaGrid(
     val morphStarter = remember { arrayOfNulls<(Offset) -> MorphState?>(1) }
     /** Morph driven by the gesture in progress; null when this pinch doesn't own one. */
     val activeMorph = remember { arrayOfNulls<MorphState>(1) }
-    var pinchStartColumns by remember { mutableIntStateOf(columns) }
+    /** Column level the current pinch started from: fractional when it took over a settling one. */
+    var pinchStartLevel by remember { mutableFloatStateOf(columns.toFloat()) }
+    /** The glide to a column count after the fingers lift, which a new pinch may take over. */
+    val settleJob = remember { arrayOfNulls<Job>(1) }
+    /** True once the glide has ended and the grid is switching to the new count: too late to take over. */
+    val committing = remember { booleanArrayOf(false) }
+    /** Taking over a glide: where its anchor sat relative to the new fingers, so it doesn't jump to them. */
+    val fingerShift = remember { floatArrayOf(0f) }
     /** Column count the fingers are nearest to, for one haptic tick per step. */
     var lastTick by remember { mutableIntStateOf(columns) }
     val levelVelocity = remember { VelocityTracker1D(isDataDifferential = false) }
@@ -537,18 +549,27 @@ fun MediaGrid(
         .onSizeChanged { gridSize = it }
         .pinchGesture(
             enabled = layout.pinchToZoom && style != GridStyle.LIST,
-            scaleRange = { pinchStartColumns.toFloat() / MAX_COLUMNS..pinchStartColumns.toFloat() / MIN_COLUMNS },
+            scaleRange = { pinchStartLevel / MAX_COLUMNS..pinchStartLevel / MIN_COLUMNS },
             onStart = { c ->
-                pinchStartColumns = currentColumns
-                lastTick = currentColumns
                 levelVelocity.resetTracking()
-                // A pinch that lands while the previous one is still settling is ignored,
-                // rather than yanking the photos to a new anchor mid-glide.
-                activeMorph[0] = if (morphs && morph == null) morphStarter[0]?.invoke(c)?.also { morph = it } else null
+                val gliding = morph
+                if (morphs && gliding != null && !committing[0]) {
+                    // A pinch while the last one is still gliding takes it over from where it
+                    // is, instead of being ignored until the glide ends.
+                    settleJob[0]?.cancel()
+                    activeMorph[0] = gliding
+                    pinchStartLevel = gliding.level
+                    fingerShift[0] = gliding.fingerY - c.y
+                } else {
+                    pinchStartLevel = currentColumns.toFloat()
+                    fingerShift[0] = 0f
+                    activeMorph[0] = if (morphs && morph == null) morphStarter[0]?.invoke(c)?.also { morph = it } else null
+                }
+                lastTick = pinchStartLevel.roundToInt()
             },
             onZoom = { scale, c, time ->
                 // Spreading (scale > 1) means bigger photos, i.e. fewer columns.
-                val level = pinchStartColumns / scale
+                val level = pinchStartLevel / scale
                 val nearest = level.roundToInt()
                 if (nearest != lastTick) {
                     lastTick = nearest
@@ -557,7 +578,7 @@ fun MediaGrid(
                 val m = activeMorph[0]
                 if (m != null) {
                     m.level = level
-                    m.fingerY = c.y
+                    m.fingerY = c.y + fingerShift[0]
                     levelVelocity.addDataPoint(time, level)
                 } else if (!morphs) {
                     if (gridSize.width > 0) origin = TransformOrigin(c.x / gridSize.width, c.y / gridSize.height)
@@ -575,12 +596,13 @@ fun MediaGrid(
                     val hi = ceil(m.level).toInt().coerceAtMost(MAX_COLUMNS)
                     // A quick flick finishes the step it is heading for; never skips one.
                     val target = (m.level + velocity * FLING_PROJECTION).roundToInt().coerceIn(lo, hi)
-                    scope.launch {
+                    settleJob[0] = scope.launch {
                         Animatable(m.level).animateTo(
                             target.toFloat(),
                             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
                             initialVelocity = velocity,
                         ) { m.level = value.coerceIn(lo.toFloat(), hi.toFloat()) }
+                        committing[0] = true
                         if (target != currentColumns) {
                             val g = m.geometry(target)
                             val id = m.nodes[m.anchor].item?.id
@@ -595,6 +617,7 @@ fun MediaGrid(
                         }
                         morph = null
                         morphDrawn = false
+                        committing[0] = false
                     }
                     return@pinchGesture
                 }
@@ -958,7 +981,7 @@ private fun MediaItemCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = if (TileBounds.hiddenId == item.id) 0f else 1f
+                alpha = if (item.id in TileBounds.hiddenIds) 0f else 1f
             }
             .clip(shape)
             .background(tileColor)

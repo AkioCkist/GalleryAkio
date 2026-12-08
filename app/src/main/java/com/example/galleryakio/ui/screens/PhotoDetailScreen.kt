@@ -36,6 +36,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
+import com.example.galleryakio.ui.components.AudioWarmup
 import com.example.galleryakio.ui.components.BackdropSource
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.animation.core.Animatable
@@ -54,8 +55,10 @@ import com.example.galleryakio.ui.components.GlassSheet
 import com.example.galleryakio.ui.components.GlassTextField
 import com.example.galleryakio.ui.components.LocalGlassContent
 import androidx.compose.foundation.shape.CircleShape
+import com.example.galleryakio.ui.components.glassCache
 import com.example.galleryakio.ui.components.liquidGlass
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.CompositionLocalProvider
@@ -67,6 +70,13 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -123,6 +133,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -205,6 +216,9 @@ fun PhotoDetailScreen(
     // Tells the grid which photo to bring on screen when the viewer closes.
     SideEffect { TileBounds.viewerId = if (current.id == initialId) TileBounds.NO_ID else current.id }
     DisposableEffect(Unit) { onDispose { TileBounds.viewerId = TileBounds.NO_ID } }
+    // A video's sound would otherwise wake the audio output only once the player starts,
+    // freezing its first frame for ~400 ms: wake it now, while the viewer is still opening.
+    LaunchedEffect(current.isVideo) { if (current.isVideo) AudioWarmup.prime() }
 
     var overlay by remember { mutableStateOf(true) }
     var showInfo by remember { mutableStateOf(false) }
@@ -268,6 +282,8 @@ fun PhotoDetailScreen(
     val dismissVelocity = with(density) { DISMISS_VELOCITY.toPx() }
     val scope = rememberCoroutineScope()
     val zoom = remember { ViewerZoom() }
+    // Photos whose screen-sized picture is in (or couldn't be read): pages further out wait for these.
+    val loadedPhotos = remember { mutableStateSetOf<Long>() }
     val videoControls = remember { VideoControlsHost() }
     val backdrop = rememberLayerBackdrop {
         drawRect(Color.Black)
@@ -290,9 +306,11 @@ fun PhotoDetailScreen(
     // Remembered once: pointerInput restarts its gesture whenever its lambda changes, and a
     // fresh lambda each recomposition cut every swipe off after its first couple of events.
     // Everything it reads is state, so it never goes stale.
+    // Works from the first frame of the open motion, not only once it has finished: a swipe
+    // down while the photo is still growing takes it over and carries it back to its tile.
     val dismissGesture = remember {
         Modifier.swipeToDismiss(
-            enabled = { handedOff && !zoom.zoomed && transition?.targetState != EnterExitState.PostExit },
+            enabled = { !zoom.zoomed && transition?.targetState != EnterExitState.PostExit },
             onDrag = { dragOffset = it },
             onRelease = { velocity ->
                 if (dragOffset.y > dismissDistance || velocity.y > dismissVelocity) latestOnBack()
@@ -314,7 +332,26 @@ fun PhotoDetailScreen(
     ) {
         // What the glass controls blur, recorded only while they show: a hidden HUD over a
         // playing video then costs nothing per frame.
-        if (pagerReady) BackdropSource(backdrop, enabled = { barsOn && !closing && !inPip }, modifier = Modifier.fillMaxSize()) {
+        val glassOn = { barsOn && !closing && !inPip }
+        // The swipe-down lives here rather than on the pager, so it is there while the photo is
+        // still opening (before the pager is built). While closing, with the moving thumbnail
+        // standing in for the pager, none of it takes touches: they reach the grid underneath.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .passThrough { closing && thumb != null }
+                .then(dismissGesture),
+        ) {
+        // A playing video's glass bends a still copy of it ([VideoControlsHost.backdropStill]),
+        // recorded from this empty layer under the pager. Recorded from the pager instead, the
+        // backdrop was re-recorded on every video frame (the layer node records on each draw,
+        // whatever it draws), so every glass control re-blurred 25-60 times a second: 8-13 ms
+        // frames on a 120 Hz screen, the video stuttering whenever the controls showed.
+        if (pagerReady) {
+            val still = glassOn() && videoControls.backdropStill != null
+            Box(Modifier.fillMaxSize().then(if (still) Modifier.layerBackdrop(backdrop) else Modifier))
+        }
+        if (pagerReady) BackdropSource(backdrop, enabled = { glassOn() && videoControls.backdropStill == null }, modifier = Modifier.fillMaxSize()) {
         HorizontalPager(
             state = pager,
             key = { items[it].id },
@@ -323,7 +360,6 @@ fun PhotoDetailScreen(
             userScrollEnabled = !inPip,
             modifier = Modifier
                 .fillMaxSize()
-                .then(dismissGesture)
                 .graphicsLayer {
                     translationX = dragOffset.x
                     translationY = dragOffset.y
@@ -363,9 +399,26 @@ fun PhotoDetailScreen(
                     controlsHost = videoControls,
                 )
             } else {
+                // One photo at a time, the page at rest first, then the next, the previous and the
+                // two beyond: a photo loads once every one before it in that order is in. Decoded
+                // all at once, the one on screen waited for its neighbours (670 ms for a 50 MP JPEG
+                // that takes 260 alone), and two HEICs at once took over 2.8 s each.
+                val load by remember(page) {
+                    derivedStateOf {
+                        val rest = pager.settledPage
+                        val list = latestItems
+                        val turn = LOAD_ORDER.indexOf(page - rest).let { if (it < 0) LOAD_ORDER.size else it }
+                        LOAD_ORDER.take(turn).all { d ->
+                            val p = rest + d
+                            p !in list.indices || list[p].isVideo || list[p].id in loadedPhotos
+                        }
+                    }
+                }
                 ZoomableImage(
                     item,
                     isCurrentPage = isCurrent,
+                    load = load,
+                    onLoaded = { loadedPhotos += item.id },
                     onTap = { overlay = !overlay },
                     // At once, not faded: glass over a moving photo re-blurs on every frame of
                     // the pan, and fading it costs more still. A tap brings the bars back.
@@ -377,10 +430,20 @@ fun PhotoDetailScreen(
             }
         }
         }
+        }
         val flying = thumb != null && (!handedOff || closing)
-        // The tile the photo flies out of (or back into) stays empty meanwhile.
-        SideEffect { TileBounds.hiddenId = if (flying) current.id else TileBounds.NO_ID }
-        DisposableEffect(Unit) { onDispose { TileBounds.hiddenId = TileBounds.NO_ID } }
+        // The tile the photo flies out of (or back into) stays empty meanwhile. Only this
+        // viewer's own id is taken back: another viewer may be opening over this closing one.
+        val hiding = remember { longArrayOf(TileBounds.NO_ID) }
+        SideEffect {
+            val id = if (flying) current.id else TileBounds.NO_ID
+            if (id != hiding[0]) {
+                TileBounds.hiddenIds -= hiding[0]
+                if (id != TileBounds.NO_ID) TileBounds.hiddenIds += id
+                hiding[0] = id
+            }
+        }
+        DisposableEffect(Unit) { onDispose { TileBounds.hiddenIds -= hiding[0] } }
         if (flying) {
             ViewerTransitionLayer(
                 bitmap = thumb,
@@ -399,7 +462,7 @@ fun PhotoDetailScreen(
 
         // Floating liquid-glass controls, matching the video player's: the photo shows through
         // them (blurred and bent at the edges), so no scrims are needed to keep them readable.
-        FadingOverlay({ overlay }, barsAlpha, onReveal = { overlay = true }, modifier = Modifier.align(Alignment.TopCenter)) {
+        FadingOverlay({ overlay }, barsAlpha, onReveal = { overlay = true }, modifier = Modifier.align(Alignment.TopCenter).passThrough { closing }) {
             TopBar(
                 backdrop = backdrop,
                 item = current,
@@ -418,7 +481,7 @@ fun PhotoDetailScreen(
                 onFolderSortChange = viewModel.settingsRepo::setFolderSort,
             )
         }
-        FadingOverlay({ overlay }, barsAlpha, onReveal = { overlay = true }, modifier = Modifier.align(Alignment.BottomCenter)) {
+        FadingOverlay({ overlay }, barsAlpha, onReveal = { overlay = true }, modifier = Modifier.align(Alignment.BottomCenter).passThrough { closing }) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 // The current video's controls and filmstrip, glass over the same backdrop as the bars.
                 val controls = videoControls.content
@@ -467,6 +530,8 @@ private val dayFormat = SimpleDateFormat("d MMMM yyyy", Locale.getDefault())
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
 private val VIDEO_CONTROLS_HEIGHT = 120.dp
+/** The order photos around the page at rest are decoded in, as offsets from it. */
+private val LOAD_ORDER = listOf(0, 1, -1, 2, -2)
 private val TrashRed = Color(0xFFFF5A5A)
 /** Glass buttons and pills: the video player's control size. */
 private val GLASS_SIZE = 36.dp
@@ -519,6 +584,22 @@ private fun Modifier.swipeToDismiss(
         }
         onRelease(tracker.calculateVelocity())
     }
+}
+
+/**
+ * While [off] is true this part of the viewer neither draws nor takes touches. A closing viewer
+ * stays on top of the grid until its motion ends, and swallowed every tap and scroll meant for
+ * the grid meanwhile. Clipped to an empty outline, the layer fails hit testing, so the whole
+ * part is skipped, at no cost to composition or layout.
+ */
+private fun Modifier.passThrough(off: () -> Boolean): Modifier = graphicsLayer {
+    val skip = off()
+    clip = skip
+    shape = if (skip) NoOutline else RectangleShape
+}
+
+private val NoOutline = object : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) = Outline.Rectangle(Rect.Zero)
 }
 
 /**
@@ -589,6 +670,7 @@ private fun TopBar(
             Row(
                 Modifier
                     .height(GLASS_SIZE)
+                    .glassCache()
                     .liquidGlass(backdrop, darkMode = true, lensHeight = 6.dp, lensAmount = 12.dp)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -663,6 +745,7 @@ private fun GlassButton(backdrop: Backdrop, painter: Painter, description: Strin
     Box(
         Modifier
             .size(GLASS_SIZE)
+            .glassCache()
             .liquidGlass(backdrop, darkMode = true, lensHeight = 6.dp, lensAmount = 12.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
@@ -689,6 +772,7 @@ private fun BottomBar(
         Row(
             Modifier
                 .height(GLASS_BAR_HEIGHT)
+                .glassCache()
                 .liquidGlass(backdrop, darkMode = true)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

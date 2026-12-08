@@ -3,6 +3,7 @@ package com.example.galleryakio.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -70,14 +71,26 @@ private const val JUMP_INTERVAL_MS = 100L
  * little (while held); [scale] swells the whole drop, lens included, without a re-layout.
  */
 @Composable
-private fun GlassDrop(backdrop: Backdrop, tint: () -> Color?, scale: () -> Float, modifier: Modifier) {
+private fun GlassDrop(backdrop: Backdrop, live: Boolean, tint: () -> Color?, scale: () -> Float, modifier: Modifier) {
+    val drop = modifier.graphicsLayer {
+        val s = scale()
+        scaleX = s
+        scaleY = s
+    }
+    // Not held, the list moves under it every frame of a scroll: refracting it meant recording
+    // the whole grid a second time and running this lens (chromatic aberration and all) on
+    // every frame, up to 14 ms of the GPU on a mid-range phone. A plain pane then, the same
+    // size and rim; the real drop once a finger is on it.
+    if (!live) {
+        Spacer(
+            drop
+                .background(Color.White.copy(alpha = 0.16f), DropShape)
+                .border(1.dp, Color.White.copy(alpha = 0.45f), DropShape),
+        )
+        return
+    }
     Spacer(
-        modifier
-            .graphicsLayer {
-                val s = scale()
-                scaleX = s
-                scaleY = s
-            }
+        drop
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { DropShape },
@@ -109,7 +122,7 @@ private fun GlassDrop(backdrop: Backdrop, tint: () -> Color?, scale: () -> Float
  * [progress] is how far the list is scrolled (0 to 1), [onDrag] scrolls it to a fraction,
  * [label] names the spot at a fraction (e.g. its date), and [enabled] hides the thumb on
  * lists too short to need it. The drop refracts [backdrop], which the caller records only
- * while [onShownChange] says the thumb is on screen.
+ * while [onShownChange] says the drop is refracting it (held, on screen).
  */
 @Composable
 fun FastScroller(
@@ -153,8 +166,9 @@ fun FastScroller(
     }
     // Composed only while visible, so a hidden thumb never blocks taps on the tiles under it.
     val shown by remember { derivedStateOf { alpha.value > 0f } }
+    // The drop refracts the list only while held (see GlassDrop): only then is it recorded.
     val latestShownChange by rememberUpdatedState(onShownChange)
-    LaunchedEffect(Unit) { snapshotFlow { shown }.collect { latestShownChange(it) } }
+    LaunchedEffect(Unit) { snapshotFlow { shown && dragging }.collect { latestShownChange(it) } }
 
     Box(
         modifier
@@ -200,6 +214,7 @@ fun FastScroller(
             val tint = MaterialTheme.colorScheme.primary
             GlassDrop(
                 backdrop = backdrop,
+                live = dragging,
                 tint = { if (dragging) tint else null },
                 // Swells a little while held.
                 scale = { if (dragging) 1.12f else 1f },

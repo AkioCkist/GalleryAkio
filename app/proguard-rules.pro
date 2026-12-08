@@ -12,3 +12,9 @@
 
 # libVLC ships no rules, and its native code reaches these classes by name.
 -keep class org.videolan.libvlc.** { *; }
+
+# ML Kit (face detection in the editor) builds its clients from registrars named in the
+# merged manifest, created by reflection through their no-arg constructor. R8 full mode
+# keeps the classes but drops those constructors, and the first detector then crashes
+# with an NPE in MultiFlavorDetectorCreator.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }

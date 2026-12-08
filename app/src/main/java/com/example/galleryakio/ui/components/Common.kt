@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import coil3.Extras
 import coil3.compose.AsyncImagePainter
 import kotlinx.coroutines.delay
@@ -46,6 +47,7 @@ import coil3.BitmapImage
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
+import coil3.toBitmap
 import kotlin.math.abs
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -177,6 +179,13 @@ fun cachedThumbnail(cache: MemoryCache, id: Long, bucket: Int): Bitmap? {
         cache[MemoryCache.Key(thumbnailKey(id, b))]?.let { return (it.image as? BitmapImage)?.bitmap }
     }
     return null
+}
+
+/** That thumbnail itself, or null when none is in memory. */
+fun cachedThumbnail(context: Context, id: Long): androidx.compose.ui.graphics.ImageBitmap? {
+    val key = cachedThumbnailKey(context, id) ?: return null
+    val image = SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(key))?.image ?: return null
+    return runCatching { image.toBitmap().asImageBitmap() }.getOrNull()
 }
 
 /** Largest grid thumbnail of [id] already in memory, for the viewer to show while it decodes. */

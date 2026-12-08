@@ -165,42 +165,6 @@ fun SettingsScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
                 }
             }
 
-            item { SectionHeader("AI SEARCH") }
-            item {
-                SettingCard(
-                    painterResource(R.drawable.vault1), "AI search",
-                    if (s.ai.enabled) "Find photos by content, faces and text, on-device" else "Off · search by file name only",
-                ) {
-                    Switch(checked = s.ai.enabled, onCheckedChange = { repo.setAi(s.ai.copy(enabled = it)) })
-                }
-            }
-            if (s.ai.enabled) {
-                item {
-                    SettingCard(painterResource(R.drawable.people__1_), "Face detection", "People view and face filters") {
-                        Switch(checked = s.ai.faces, onCheckedChange = { repo.setAi(s.ai.copy(faces = it)) })
-                    }
-                }
-                item {
-                    SettingCard(painterResource(R.drawable.doc), "Text in photos (OCR)", "Search words in screenshots and documents · slowest part") {
-                        Switch(checked = s.ai.text, onCheckedChange = { repo.setAi(s.ai.copy(text = it)) })
-                    }
-                }
-                item {
-                    SettingCard(painterResource(R.drawable.bright), "Only while charging", "Analyse new photos only when plugged in") {
-                        Switch(checked = s.ai.onlyWhileCharging, onCheckedChange = { repo.setAi(s.ai.copy(onlyWhileCharging = it)) })
-                    }
-                }
-            }
-            item {
-                val indexer = (context.applicationContext as com.example.galleryakio.GalleryApplication).mediaIndexer
-                SettingCard(painterResource(R.drawable.del123), "Clear AI data", "Delete the search index · re-analyses if AI search is on", onClick = {
-                    scope.launch {
-                        indexer.clear()
-                        Toast.makeText(context, "AI data cleared", Toast.LENGTH_SHORT).show()
-                    }
-                })
-            }
-
             item { SectionHeader("STORAGE") }
             item {
                 SettingCard(painterResource(R.drawable.ref), "Clear cache", "Free space used by thumbnails", onClick = {
@@ -263,7 +227,7 @@ fun SettingsScreen(viewModel: GalleryViewModel, onBack: () -> Unit) {
             },
         ) {
             Text(
-                "Theme, layout, sorting, filters, viewing and AI search settings go back to how the app first came. " +
+                "Theme, layout, sorting, filters, and viewing settings go back to how the app first came. " +
                     "Your photos, favorites and pinned albums are not touched.",
                 color = LocalGlassContent.current.copy(alpha = 0.75f), fontSize = 14.sp,
             )

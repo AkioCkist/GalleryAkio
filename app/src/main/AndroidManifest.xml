@@ -32,12 +32,6 @@
         <!-- Lets `simpleperf` profile release builds over adb; changes nothing for users. -->
         <profileable android:shell="true" />
 
-        <!-- Asks Play services to fetch the search models when installed from the Play Store;
-             otherwise MediaIndexer requests them before its first pass. -->
-        <meta-data
-            android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="ica,face,ocr" />
-
         <activity
             android:name=".MainActivity"
             android:exported="true"

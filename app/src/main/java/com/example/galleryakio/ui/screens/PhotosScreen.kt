@@ -1,8 +1,11 @@
 package com.example.galleryakio.ui.screens
 
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.galleryakio.ui.navigateFrom
 import com.example.galleryakio.ui.components.GlassDialog
 import com.example.galleryakio.ui.components.GlassDialogButton
 import com.example.galleryakio.ui.components.LocalGlassContent
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
@@ -45,9 +48,14 @@ import com.example.galleryakio.ui.theme.LocalCustomColors
 
 @Composable
 fun PhotosScreen(viewModel: GalleryViewModel, navController: NavController) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val selection = remember { SelectionState() }
+    // Tells Android the launch is done once the library is on screen ("Fully drawn" in logcat):
+    // the measure of how long opening the app takes, and what startup profiles optimize for.
+    ReportDrawnWhen { !library.isLoading }
 
     when {
         library.isLoading -> CenteredMessage(loading = true, title = "Loading...", modifier = Modifier.padding(top = LocalHeaderPadding.current))
@@ -64,7 +72,7 @@ fun PhotosScreen(viewModel: GalleryViewModel, navController: NavController) {
                 showDateHeaders = true,
                 dateFormat = settings.dateFormat,
                 selection = selection,
-                onOpen = { navController.navigate(Routes.photo(it.id, MediaSource.All)) },
+                onOpen = { navController.navigateFrom(here, Routes.photo(it.id, MediaSource.All)) },
                 modifier = Modifier.fillMaxSize(),
                 favoriteIds = settings.favoriteIds,
                 darkMode = settings.darkMode,
@@ -81,6 +89,8 @@ fun PhotosScreen(viewModel: GalleryViewModel, navController: NavController) {
 /** Same grid as Photos, videos only, with a duration badge on each tile. */
 @Composable
 fun VideosScreen(viewModel: GalleryViewModel, navController: NavController) {
+    // This screen's back stack entry: it only navigates while it is the one on top.
+    val here = LocalLifecycleOwner.current
     val library by viewModel.library.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val selection = remember { SelectionState() }
@@ -101,7 +111,7 @@ fun VideosScreen(viewModel: GalleryViewModel, navController: NavController) {
                 showDateHeaders = true,
                 dateFormat = settings.dateFormat,
                 selection = selection,
-                onOpen = { navController.navigate(Routes.photo(it.id, MediaSource.Videos)) },
+                onOpen = { navController.navigateFrom(here, Routes.photo(it.id, MediaSource.Videos)) },
                 modifier = Modifier.fillMaxSize(),
                 favoriteIds = settings.favoriteIds,
                 darkMode = settings.darkMode,

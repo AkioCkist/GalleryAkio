@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isFinite
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -39,10 +41,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
+import android.os.Build
+import android.os.Trace
 import android.widget.Toast
 import coil3.BitmapImage
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ErrorResult
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.size.Precision
 import com.example.galleryakio.data.MediaItem
 import com.example.galleryakio.data.isRawImage
@@ -73,6 +80,11 @@ class ZoomState(private val pixelWidth: Int = 0, private val pixelHeight: Int = 
 /**
  * Pinch / double-tap zoomable photo, decoded at screen size with the grid thumbnail as placeholder.
  * [SharpTiles] brings in the file's own pixels for the part on screen while zoomed.
+ *
+ * Until [load], only the grid's thumbnail shows: the viewer holds back the pages beside the one
+ * on screen until that one is in. Five big photos decoding at once (the pager keeps two pages
+ * either side) made the one on screen take 670 ms instead of a fraction of that.
+ * [onLoaded] says the screen-sized picture is in, or failed.
  */
 @Composable
 fun ZoomableImage(
@@ -81,6 +93,8 @@ fun ZoomableImage(
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
     onZoomGesture: () -> Unit = {},
+    load: Boolean = true,
+    onLoaded: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val request = remember(item.uri) {
@@ -90,6 +104,7 @@ fun ZoomableImage(
             .precision(Precision.INEXACT)
             // Whatever size the grid it was opened from decoded.
             .placeholderMemoryCacheKey(cachedThumbnailKey(context, item.id))
+            .listener(ViewerDecodeTrace(item.id))
             .build()
     }
     val tiled = !item.isGif && !item.isSvg
@@ -100,7 +115,17 @@ fun ZoomableImage(
     // Older cameras' previews are thumbnails, too small to show even before any zoom.
     var previewTooSmall by remember(item.id) { mutableStateOf(false) }
     val zoom = remember(item.id, tiled) { if (tiled) ZoomState(item.width, item.height) else ZoomState() }
+    // The screen-sized picture is in: until then the file is left to it alone.
+    var shown by remember(item.id) { mutableStateOf(false) }
+    val loaded by rememberUpdatedState(onLoaded)
     ZoomBox(resetKey = item.id, isCurrentPage = isCurrentPage, onTap = { onTap() }, modifier = modifier, zoom = zoom, onZoomGesture = onZoomGesture) {
+        if (!load && !shown) {
+            val thumb = remember(item.id) {
+                SingletonImageLoader.get(context).memoryCache?.let { cachedThumbnail(it, item.id, 1024) }?.asImageBitmap()
+            }
+            if (thumb != null) Image(thumb, item.displayName, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            return@ZoomBox
+        }
         AsyncImage(
             model = request,
             contentDescription = item.displayName,
@@ -109,11 +134,35 @@ fun ZoomableImage(
                 val image = state.result.image
                 animated = image !is BitmapImage
                 if (raw && maxOf(image.width, image.height) * 2 < maxOf(zoom.size.width, zoom.size.height)) previewTooSmall = true
+                shown = true
+                loaded()
             },
-            onError = { if (isCurrentPage) Toast.makeText(context, "Can't read this file", Toast.LENGTH_SHORT).show() },
+            onError = {
+                if (isCurrentPage) Toast.makeText(context, "Can't read this file", Toast.LENGTH_SHORT).show()
+                loaded()
+            },
             modifier = Modifier.fillMaxSize(),
         )
-        if (tiled && !animated) SharpTiles(item.uri, zoom, isCurrentPage, raw, developNow = previewTooSmall && isCurrentPage)
+        // Opening the file for tiles (700 ms for a big HEIC) waits for the screen-sized picture:
+        // started alongside it, it slowed it down.
+        if (tiled && !animated) SharpTiles(item.uri, zoom, isCurrentPage && shown, raw, developNow = previewTooSmall && isCurrentPage)
+    }
+}
+
+/**
+ * Marks each viewer photo's screen-sized load in a system trace (`atrace -a <package>`), from
+ * the request starting to the picture being ready, as "photo <id>". Costs nothing untraced.
+ */
+private class ViewerDecodeTrace(private val id: Long) : ImageRequest.Listener {
+    private val cookie = (id xor (id ushr 32)).toInt()
+    override fun onStart(request: ImageRequest) {
+        if (Build.VERSION.SDK_INT >= 29) Trace.beginAsyncSection("photo $id", cookie)
+    }
+    override fun onSuccess(request: ImageRequest, result: SuccessResult) = end()
+    override fun onError(request: ImageRequest, result: ErrorResult) = end()
+    override fun onCancel(request: ImageRequest) = end()
+    private fun end() {
+        if (Build.VERSION.SDK_INT >= 29) Trace.endAsyncSection("photo $id", cookie)
     }
 }
 
